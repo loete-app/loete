@@ -267,6 +267,10 @@ export class Favorites implements OnInit {
   private favoriteService = inject(FavoriteService);
   /** Service für SEO-Meta-Tags. */
   private seo = inject(SeoService);
+  private errorMessage =
+    "Favoriten konnten nicht geladen werden. Bitte versuche es später erneut.";
+  private title = "Meine Favoriten";
+  private description = "Deine gespeicherten Events auf Löte.";
 
   /** Liste der geladenen Favoriten. */
   favorites = signal<Favorite[]>([]);
@@ -292,7 +296,7 @@ export class Favorites implements OnInit {
 
   /** Initialisiert die Seite und lädt die Favoriten. */
   ngOnInit(): void {
-    this.seo.set("Meine Favoriten", "Deine gespeicherten Events auf Löte.");
+    this.seo.set(this.title, this.description);
     this.favoriteService.init();
     this.load();
   }
@@ -334,9 +338,7 @@ export class Favorites implements OnInit {
       error: () => {
         this.favorites.set([]);
         this.loading.set(false);
-        this.error.set(
-          "Favoriten konnten nicht geladen werden. Bitte versuche es später erneut.",
-        );
+        this.error.set(this.errorMessage);
       },
     });
   }
