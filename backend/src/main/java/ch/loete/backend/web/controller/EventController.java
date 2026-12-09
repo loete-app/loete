@@ -2,8 +2,8 @@ package ch.loete.backend.web.controller;
 
 import ch.loete.backend.domain.service.EventService;
 import ch.loete.backend.process.repository.UserRepository;
-import ch.loete.backend.web.dto.request.CreateEventRequest;
 import ch.loete.backend.web.dto.request.EventFilterRequest;
+import ch.loete.backend.web.dto.request.EventRequest;
 import ch.loete.backend.web.dto.response.EventDetailResponse;
 import ch.loete.backend.web.dto.response.EventResponse;
 import ch.loete.backend.web.dto.response.PagedResponse;
@@ -18,6 +18,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -29,7 +30,7 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
  * REST-Controller für Event-Endpunkte.
  *
  * <p>Stellt öffentliche GET-Endpunkte für die paginierte Event-Liste (mit Filterung) und die
- * Event-Detailansicht bereit, sowie einen authentifizierten POST-Endpunkt zum Erstellen eigener
+ * Event-Detailansicht bereit, sowie authentifizierte Endpunkte zum Erstellen und Bearbeiten eigener
  * Events.
  */
 @RestController
@@ -99,7 +100,7 @@ public class EventController {
    */
   @PostMapping
   public ResponseEntity<EventDetailResponse> createEvent(
-      @Valid @RequestBody CreateEventRequest request, Authentication auth) {
+      @Valid @RequestBody EventRequest request, Authentication auth) {
     String userId = getCurrentUserId(auth);
     EventDetailResponse created = eventService.createEvent(request, userId);
     URI location =
@@ -108,6 +109,20 @@ public class EventController {
             .buildAndExpand(created.id())
             .toUri();
     return ResponseEntity.created(location).body(created);
+  }
+
+  /**
+   * Aktualisiert ein eigenes Event des authentifizierten Benutzers.
+   *
+   * @param id die Event-ID
+   * @param request die neuen Event-Daten
+   * @param auth das Authentication-Objekt
+   * @return HTTP 200 mit der Detailansicht des aktualisierten Events
+   */
+  @PutMapping("/{id}")
+  public ResponseEntity<EventDetailResponse> updateEvent(
+      @PathVariable String id, @Valid @RequestBody EventRequest request, Authentication auth) {
+    return ResponseEntity.ok(eventService.updateEvent(id, request, getCurrentUserId(auth)));
   }
 
   /**

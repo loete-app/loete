@@ -11,6 +11,7 @@ import { Login } from "./features/auth/login/login";
 import { Register } from "./features/auth/register/register";
 import { NotFound } from "./features/not-found/not-found";
 import { CreateEvent } from "./features/create-event/create-event";
+import { EditEvent } from "./features/edit-event/edit-event";
 import { authGuard } from "./core/guards/auth.guard";
 
 /** Alle Routen der Anwendung. */
@@ -24,6 +25,11 @@ export const routes: Routes = [
     canActivate: [authGuard],
   },
   { path: "events/:id", component: EventDetailPage },
+  {
+    path: "events/:id/bearbeiten",
+    component: EditEvent,
+    canActivate: [authGuard],
+  },
   { path: "favoriten", component: Favorites },
   { path: "**", component: NotFound },
 ];

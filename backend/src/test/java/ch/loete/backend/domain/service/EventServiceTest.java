@@ -8,6 +8,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
+import ch.loete.backend.domain.exception.ForbiddenException;
 import ch.loete.backend.domain.exception.ResourceNotFoundException;
 import ch.loete.backend.domain.model.Category;
 import ch.loete.backend.domain.model.Event;
@@ -18,11 +19,12 @@ import ch.loete.backend.process.repository.EventRepository;
 import ch.loete.backend.process.repository.FavoriteRepository;
 import ch.loete.backend.process.repository.LocationRepository;
 import ch.loete.backend.process.repository.UserRepository;
-import ch.loete.backend.web.dto.request.CreateEventRequest;
 import ch.loete.backend.web.dto.request.EventFilterRequest;
+import ch.loete.backend.web.dto.request.EventRequest;
 import ch.loete.backend.web.dto.response.EventDetailResponse;
 import ch.loete.backend.web.dto.response.EventResponse;
 import ch.loete.backend.web.dto.response.PagedResponse;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -184,6 +186,7 @@ class EventServiceTest {
     assertThat(result.ticketUrl()).isEqualTo("https://tickets.example.com/evt00001");
     assertThat(result.startDate()).isEqualTo(LocalDateTime.of(2026, 9, 10, 21, 0));
     assertThat(result.endDate()).isEqualTo(LocalDateTime.of(2026, 9, 10, 23, 0));
+    assertThat(result.categoryId()).isEqualTo(1L);
     assertThat(result.categoryName()).isEqualTo("Sports");
     assertThat(result.categorySlug()).isEqualTo("sports");
     assertThat(result.locationName()).isEqualTo("Letzigrund");
@@ -192,6 +195,7 @@ class EventServiceTest {
     assertThat(result.latitude()).isEqualTo(47.38);
     assertThat(result.longitude()).isEqualTo(8.50);
     assertThat(result.favorited()).isTrue();
+    assertThat(result.editable()).isFalse();
   }
 
   @Test
@@ -204,6 +208,7 @@ class EventServiceTest {
     EventDetailResponse result = eventService.getEvent("evt00002", null);
 
     assertThat(result.favorited()).isFalse();
+    assertThat(result.editable()).isFalse();
     assertThat(result.categoryName()).isNull();
     assertThat(result.locationName()).isNull();
   }
@@ -218,8 +223,8 @@ class EventServiceTest {
         .hasMessageContaining("missing");
   }
 
-  private static CreateEventRequest createRequest() {
-    return new CreateEventRequest(
+  private static EventRequest createRequest() {
+    return new EventRequest(
         "  Sommerfest  ",
         "  ",
         "",
@@ -304,5 +309,90 @@ class EventServiceTest {
     assertThatThrownBy(() -> eventService.createEvent(createRequest(), "usr00001"))
         .isInstanceOf(ResourceNotFoundException.class);
     verify(eventRepository, never()).save(any());
+  }
+
+  private static Event userEvent(User creator) {
+    return Event.builder()
+        .id("usr-evt1")
+        .name("Altes Fest")
+        .description("Alt")
+        .startDate(LocalDateTime.of(2099, 6, 1, 18, 0))
+        .category(Category.builder().id(1L).name("Konzert").slug("konzert").build())
+        .location(Location.builder().id(1L).name("Alter Ort").city("Bern").build())
+        .createdBy(creator)
+        .source(EventService.SOURCE_USER)
+        .embeddingInput("Altes Fest Alt")
+        .embeddedAt(Instant.now())
+        .build();
+  }
+
+  @Test
+  void getEvent_isEditableForCreator() {
+    User creator = User.builder().id("usr00001").build();
+    given(eventRepository.findById("usr-evt1")).willReturn(Optional.of(userEvent(creator)));
+
+    assertThat(eventService.getEvent("usr-evt1", "usr00001").editable()).isTrue();
+    assertThat(eventService.getEvent("usr-evt1", "usr00002").editable()).isFalse();
+    assertThat(eventService.getEvent("usr-evt1", null).editable()).isFalse();
+  }
+
+  @Test
+  void updateEvent_updatesFieldsAndResetsEmbedding() {
+    User creator = User.builder().id("usr00001").build();
+    Event event = userEvent(creator);
+    Category festival = Category.builder().id(4L).name("Festival").slug("festival").build();
+    Location existing = Location.builder().id(3L).name("Landiwiese").city("Zürich").build();
+    given(eventRepository.findById("usr-evt1")).willReturn(Optional.of(event));
+    given(categoryRepository.findById(4L)).willReturn(Optional.of(festival));
+    given(locationRepository.findByNameAndCity("Landiwiese", "Zürich"))
+        .willReturn(Optional.of(existing));
+    given(eventRepository.save(any(Event.class))).willAnswer(inv -> inv.getArgument(0));
+    given(favoriteRepository.existsByUser_IdAndEvent_Id("usr00001", "usr-evt1")).willReturn(true);
+
+    EventDetailResponse result = eventService.updateEvent("usr-evt1", createRequest(), "usr00001");
+
+    assertThat(event.getName()).isEqualTo("Sommerfest");
+    assertThat(event.getDescription()).isNull();
+    assertThat(event.getTicketUrl()).isEqualTo("https://example.ch/sommerfest");
+    assertThat(event.getStartDate()).isEqualTo(LocalDateTime.of(2099, 7, 1, 18, 0));
+    assertThat(event.getCategory()).isSameAs(festival);
+    assertThat(event.getLocation()).isSameAs(existing);
+    assertThat(event.getCreatedBy()).isSameAs(creator);
+    assertThat(event.getSource()).isEqualTo(EventService.SOURCE_USER);
+    assertThat(event.getEmbeddingInput()).isNull();
+    assertThat(event.getEmbeddedAt()).isNull();
+
+    assertThat(result.id()).isEqualTo("usr-evt1");
+    assertThat(result.categoryId()).isEqualTo(4L);
+    assertThat(result.favorited()).isTrue();
+    assertThat(result.editable()).isTrue();
+  }
+
+  @Test
+  void updateEvent_throwsForbiddenWhenNotCreator() {
+    User creator = User.builder().id("usr00001").build();
+    given(eventRepository.findById("usr-evt1")).willReturn(Optional.of(userEvent(creator)));
+
+    assertThatThrownBy(() -> eventService.updateEvent("usr-evt1", createRequest(), "usr00002"))
+        .isInstanceOf(ForbiddenException.class);
+    verify(eventRepository, never()).save(any());
+  }
+
+  @Test
+  void updateEvent_throwsForbiddenForImportedEvent() {
+    Event imported = Event.builder().id("tm000001").name("Imported").source("TICKETMASTER").build();
+    given(eventRepository.findById("tm000001")).willReturn(Optional.of(imported));
+
+    assertThatThrownBy(() -> eventService.updateEvent("tm000001", createRequest(), "usr00001"))
+        .isInstanceOf(ForbiddenException.class);
+    verify(eventRepository, never()).save(any());
+  }
+
+  @Test
+  void updateEvent_throwsNotFoundWhenEventMissing() {
+    given(eventRepository.findById("missing")).willReturn(Optional.empty());
+
+    assertThatThrownBy(() -> eventService.updateEvent("missing", createRequest(), "usr00001"))
+        .isInstanceOf(ResourceNotFoundException.class);
   }
 }
