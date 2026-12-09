@@ -7,7 +7,7 @@ import {
 import { EventService } from "./event.service";
 import { environment } from "../../../environments/environment";
 import {
-  CreateEventRequest,
+  EventRequest,
   EventFilter,
   PagedResponse,
   Event,
@@ -122,6 +122,7 @@ describe("EventService", () => {
         startDate: "2026-06-01T20:00:00",
         endDate: null,
         categoryName: "Konzert",
+        categoryId: 1,
         categorySlug: "konzert",
         locationName: "Hallenstadion",
         city: "Zürich",
@@ -129,6 +130,7 @@ describe("EventService", () => {
         latitude: null,
         longitude: null,
         favorited: false,
+        editable: false,
       };
 
       service.getEvent("abc123").subscribe((res) => {
@@ -143,7 +145,7 @@ describe("EventService", () => {
 
   describe("createEvent", () => {
     it("should make POST request with the request body", () => {
-      const request: CreateEventRequest = {
+      const request: EventRequest = {
         name: "Sommerfest",
         description: null,
         imageUrl: null,
@@ -163,6 +165,31 @@ describe("EventService", () => {
       expect(req.request.method).toBe("POST");
       expect(req.request.body).toEqual(request);
       req.flush({ id: "new123" });
+    });
+  });
+
+  describe("updateEvent", () => {
+    it("should make PUT request to the event URL with the request body", () => {
+      const request: EventRequest = {
+        name: "Sommerfest",
+        description: "Verschoben",
+        imageUrl: null,
+        ticketUrl: null,
+        startDate: "2026-08-01T18:00:00",
+        endDate: null,
+        categoryId: 4,
+        locationName: "Landiwiese",
+        city: "Zürich",
+      };
+
+      service.updateEvent("abc123", request).subscribe((res) => {
+        expect(res.name).toBe("Sommerfest");
+      });
+
+      const req = httpTesting.expectOne(`${apiUrl}/abc123`);
+      expect(req.request.method).toBe("PUT");
+      expect(req.request.body).toEqual(request);
+      req.flush({ id: "abc123", name: "Sommerfest" });
     });
   });
 });

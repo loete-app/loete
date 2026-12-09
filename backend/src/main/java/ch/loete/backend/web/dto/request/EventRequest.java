@@ -9,7 +9,7 @@ import jakarta.validation.constraints.Size;
 import java.time.LocalDateTime;
 
 /**
- * Request-DTO für die Erstellung eines eigenen Events durch einen Benutzer.
+ * Request-DTO für das Erstellen und Bearbeiten eines eigenen Events durch einen Benutzer.
  *
  * @param name der Event-Name (1-255 Zeichen)
  * @param description die optionale Beschreibung (max. 5000 Zeichen)
@@ -21,7 +21,7 @@ import java.time.LocalDateTime;
  * @param locationName der Name des Veranstaltungsortes
  * @param city die Stadt des Veranstaltungsortes
  */
-public record CreateEventRequest(
+public record EventRequest(
     @NotBlank @Size(max = 255) String name,
     @Size(max = 5000) String description,
     @Size(max = 1024) @Pattern(regexp = URL_PATTERN, message = URL_MESSAGE) String imageUrl,
