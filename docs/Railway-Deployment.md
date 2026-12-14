@@ -112,14 +112,26 @@ CI pushes to `ghcr.io/loete-app/loete/{backend,frontend}`. Packages default to *
 private package cannot be pulled without credentials. Easiest fix: publish both as public.
 
 ```bash
-# check visibility without logging into GitHub (expect HTTP 200 for a public package):
-curl -s -o /dev/null -w '%{http_code}\n' https://ghcr.io/v2/loete-app/loete/backend/manifests/latest
-curl -s -o /dev/null -w '%{http_code}\n' https://ghcr.io/v2/loete-app/loete/frontend/manifests/latest
+# Anonymous pull check. ghcr.io always answers 401 on a bare manifest request, so first exchange
+# the anonymous token and then read the manifest — HTTP 200 proves the package is public.
+check_public() {
+  local repo="$1" tag="${2:-latest}"
+  local tok
+  tok=$(curl -s "https://ghcr.io/token?scope=repository:${repo}:pull&service=ghcr.io" |
+    python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+  curl -s -o /dev/null -w '%{http_code}\n' \
+    -H "Accept: application/vnd.oci.image.index.v1+json" \
+    -H "Authorization: Bearer $tok" \
+    "https://ghcr.io/v2/${repo}/manifests/${tag}"
+}
+check_public loete-app/loete/backend     # expect 200
+check_public loete-app/loete/frontend    # expect 200
 ```
 
-Anything other than `200`/`307` (typically `401`) means the package is private or not visible to
-anonymous pulls → GitHub repo → **Packages** → the package → _Settings_ → _Change package visibility_
-→ **Public**. (Alternative for a private registry: store registry credentials on each service.)
+`401`/`403` means private or not visible to anonymous pulls → GitHub repo → **Packages** → the
+package → _Settings_ → _Change package visibility_ → **Public**. (`404` means the tag doesn't exist
+yet — see 0.5.) A private registry instead needs credentials stored on each service; Railway can't
+pull anonymously.
 
 ### 0.5 Make sure at least one image exists
 
@@ -351,8 +363,46 @@ applying; `schedule` windows are UTC and must not cross midnight.
 ### 4.4 Verify production
 
 Repeat Phase 3.1–3.3 against the production frontend URL (export a different `FRONTEND_URL`).
-Expect `/api/events?limit=5` to return an **empty list** — production has no `testdata` profile, so
-no seeding happens. Add real events via the Ticketmaster import or by hand.
+Expect `/api/events` to return an **empty list** — production runs the plain `prod` profile, so no
+seeding happens; real content comes from the Ticketmaster import. A good smoke set:
+
+```bash
+curl -s "$FRONTEND_URL/api/actuator/health"        # {"status":"UP"}
+curl -s -o /dev/null -w '%{http_code}\n' "$FRONTEND_URL/"          # 200
+curl -s -o /dev/null -w '%{http_code}\n' "$FRONTEND_URL/api/categories"   # 200, categories are seeded by Flyway
+curl -s -o /dev/null -w '%{http_code}\n' \
+     -X POST "$FRONTEND_URL/api/auth/login" -H 'Content-Type: application/json' \
+     -d '{"email":"nobody@example.com","password":"wrong"}'        # 401 (no real account yet)
+curl -s -o /dev/null -w '%{http_code}\n' "$FRONTEND_URL/api/favorites"   # 403 unauthenticated
+```
+
+Then check `railway logs --service backend` for two lines worth knowing:
+
+- `Successfully applied 8 migrations to schema "public"` — Flyway ran cleanly on the new database.
+- `Ticketmaster API key is not configured. Skipping event fetch.` — expected until `TICKETMASTER_API_KEY`
+  is set (see below); without it production stays empty, so treat this as the one thing to do after
+  first promote if you want real events on day one.
+
+Both keys are already declared in `.railway/railway.ts` as `preserve()`, so a later apply will never
+overwrite or delete them — you only have to fill in the value once, per environment:
+
+```bash
+railway variable set TICKETMASTER_API_KEY=<your-key> --service backend --environment production
+railway redeploy -s backend --yes --environment production
+```
+
+It must be your own Ticketmaster Discovery API key — never a generated secret. `EMBEDDINGS_API_KEY`
+(OpenRouter) is genuinely optional: while `VIBE_SEARCH_ENABLED=false`, the embedding service
+short-circuits, so no background job spams errors once real events land. Only set it together with
+`VIBE_SEARCH_ENABLED=true` when semantic search should go live.
+
+Sealed values (`POSTGRES_PASSWORD`, `JWT_SECRET`) can only be changed by replacing the generator or
+importing an existing secret; do not try to read them back from the CLI.
+
+The first ~30 s of a fresh deployment may log a single frontend health-check failure (`connection
+refused` on port 4000) before nginx starts serving; Railway retries and the service goes healthy
+within a minute, so this is not actionable. Re-run the checks above — and only if they still fail,
+`railway redeploy -s frontend --yes --environment production`.
 
 ### 4.5 Pinned releases for auditable rollbacks (optional)
 
@@ -408,12 +458,18 @@ secrets on every apply anyway.
 | `VIBE_SEARCH_ENABLED`    | `false` until an embeddings key is configured                                                                                         |
 
 Health check: `/api/actuator/health` (must be UP, including DB connectivity).
-Optional integrations — set as service variables and redeploy:
+Optional integrations — all three are declared in `.railway/railway.ts` with `preserve()`, which
+means the file owns their _name_ but never overwrites a value you set on Railway:
 
-| Variable                                                                | Purpose                                                |
-| ----------------------------------------------------------------------- | ------------------------------------------------------ |
-| `TICKETMASTER_API_KEY`                                                  | Import real events from the Ticketmaster Discovery API |
-| `EMBEDDINGS_API_KEY`, `EMBEDDINGS_BASE_URL`, `VIBE_SEARCH_ENABLED=true` | OpenRouter embeddings for semantic/vibe search         |
+| Variable                                               | Purpose                                                |
+| ------------------------------------------------------ | ------------------------------------------------------ |
+| `TICKETMASTER_API_KEY`                                 | Import real events from the Ticketmaster Discovery API |
+| `EMBEDDINGS_API_KEY` (plus `VIBE_SEARCH_ENABLED=true`) | OpenRouter embeddings for semantic/vibe search         |
+
+Fill them with `railway variable set KEY=<value> --service backend --environment <env>` and redeploy
+the service. The endpoint/model defaults stay as declared in
+[`application.yml`](../backend/src/main/resources/application.yml) — overriding them on Railway would
+need a declaration here too, since a managed `apply` removes undeclared variables.
 
 ### `frontend`
 
@@ -447,6 +503,8 @@ a sealed value; keep backend and DB passwords in sync when doing so.
 | `apply` removed variables you didn't declare    | The IaC file owns every variable on its services. Import first with `railway config pull --environment <env>` and merge what must survive into `.railway/railway.ts`, then plan again                               |
 | Login/token errors right after a redeploy       | Expected: secrets are generated per environment, so existing sessions/tokens are invalidated                                                                                                                        |
 | Test environment has no events                  | Profile list must contain `testdata`; check logs for `TestDataSeeder`; confirm `LOETE_SEED` is not `clear`                                                                                                          |
+| Production returns no events                    | `TICKETMASTER_API_KEY` unset — the sync job logs `Ticketmaster API key is not configured. Skipping event fetch.` Set it per Phase 4.4 and redeploy backend                                                          |
+| One health-check failure right after a deploy   | Expected on first boot (nginx binds port 4000 a few seconds after start, Railway retries); self-heals in ~a minute — act only if the checks above keep failing, then `railway redeploy -s <service> --yes`          |
 | Frontend shows old release                      | `index.html` is served `no-cache`, but asset URLs are fingerprinted — hard-refresh, or redeploy the frontend service                                                                                                |
 
 ---

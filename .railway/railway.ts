@@ -1,4 +1,11 @@
-import { defineRailway, image, project, service, volume } from "railway/iac";
+import {
+  defineRailway,
+  image,
+  preserve,
+  project,
+  service,
+  volume,
+} from "railway/iac";
 
 /**
  * Railway Infrastructure as Code for the Löte stack.
@@ -24,7 +31,10 @@ export default defineRailway((ctx) => {
 
   // ── Database ────────────────────────────────────────────────────────────
   // Image + env vars mirror compose.yaml so local dev and Railway behave the same.
-  const dbVolume = volume("loete-db-data");
+  // `region`/`sizeMB` are declared because Railway re-fills its own defaults for omitted
+  // volume config on every apply, which makes each plan look like a destructive removal.
+  // Raise sizeMB here (never shrink it) if the database outgrows this request.
+  const dbVolume = volume("loete-db-data", { region: "iad", sizeMB: 500 });
 
   const db = service("loete-db", {
     source: image("pgvector/pgvector:pg17"),
@@ -33,6 +43,10 @@ export default defineRailway((ctx) => {
       POSTGRES_USER: "loete",
       // Generated once per environment, stored sealed on Railway — never in git.
       POSTGRES_PASSWORD: { generator: "${{secret(32)}}", isSealed: true },
+      // Railway volume filesystems contain a `lost+found` directory, which makes initdb refuse to
+      // start in /var/lib/postgresql/data ("directory exists but is not empty"). The official
+      // image honours $PGDATA, so keep the data set one level below the mount point.
+      PGDATA: "/var/lib/postgresql/data/pgdata",
     },
     volumeMounts: { "/var/lib/postgresql/data": dbVolume },
   });
@@ -51,6 +65,19 @@ export default defineRailway((ctx) => {
       SERVER_PORT: "8080",
       // Enable once an OpenRouter key is configured (see docs/Railway-Deployment.md).
       VIBE_SEARCH_ENABLED: "false",
+      // Origins allowed to call the API. The default in application.yml is only localhost:4200, so
+      // a browser request from a deployed frontend — same-origin through nginx, but still carrying
+      // an Origin header — was rejected with 403 "Invalid CORS request". `*.up.railway.app` covers
+      // every generated service domain and any custom domain hosted under railway.app; add a
+      // literal origin here too if you move the app to a domain outside of that.
+      CORS_ORIGINS: isProduction
+        ? "https://*.up.railway.app"
+        : "http://localhost:4200,https://*.up.railway.app",
+      // Third-party keys (Ticketmaster Discovery API, OpenRouter) are pasted in by the operator
+      // after the first deploy and can never be generated here. Declaring them with preserve()
+      // keeps this file from overwriting or removing them on later applies.
+      TICKETMASTER_API_KEY: preserve(),
+      EMBEDDINGS_API_KEY: preserve(),
     },
     healthcheck: "/api/actuator/health",
   });
@@ -66,8 +93,9 @@ export default defineRailway((ctx) => {
     healthcheck: "/healthz",
   });
 
+  // `variables` defaults to managed: this file owns every variable on its services. Anything added
+  // in the dashboard must be declared here (or listed under `ignore`) or it is removed on apply.
   return project("loete", {
     resources: [db, backend, frontend],
-    variables: { ignore: ["RAILWAY_*"] },
   });
 });
