@@ -1,0 +1,12 @@
+{
+  "name": "loete",
+  "private": true,
+  "description": "Root workspace — hosts the Railway SDK used by .railway/railway.ts (Railway Infrastructure as Code)",
+  "scripts": {
+    "railway:plan": "railway config plan",
+    "railway:apply": "railway config apply"
+  },
+  "dependencies": {
+    "railway": "^3.22.1"
+  }
+}

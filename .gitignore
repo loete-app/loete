@@ -25,3 +25,14 @@ frontend/test-results/
 
 # Logs
 *.log
+
+opencode.json
+.devcontainer/
+
+# Railway / root tooling (Railway SDK for .railway/railway.ts)
+node_modules/
+.pnpm-store/
+.railway/*.tsbuildinfo
+
+# Railway CLI local link state (contains a project token — never commit)
+.railway/project.json

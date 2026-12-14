@@ -1,0 +1,24 @@
+# Normalize line endings so the working tree always matches the repository.
+# Store LF in git, check out as LF. Editors/tools must not write CRLF back.
+* text=auto eol=lf
+
+# Binary files never get normalized.
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.jar binary
+*.war binary
+*.zip binary
+*.gz binary
+*.pdf binary
+
+# Shell scripts are checked out with LF on this project.
+*.sh text eol=lf
+mvnw text eol=lf

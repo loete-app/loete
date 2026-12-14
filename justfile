@@ -220,3 +220,30 @@ seed-test-large:
 [group('test')]
 seed-test-clear:
     cd backend && LOETE_SEED=clear ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev,testdata
+
+# ── Railway (Infrastructure as Code) ───────────────────────────────────────
+
+# Install the Railway SDK used by .railway/railway.ts (once per clone)
+[group('railway')]
+railway-setup:
+    npm ci
+
+# Authenticate the Railway CLI (opens a browser)
+[group('railway')]
+railway-login:
+    railway login
+
+# Link this repository to a Railway project/environment (interactive)
+[group('railway')]
+railway-link:
+    railway link
+
+# Preview IaC changes; pass an environment name or id, else the linked one
+[group('railway')]
+railway-plan env="":
+    @if [[ -n "{{env}}" ]]; then railway config plan --environment "{{env}}"; else railway config plan; fi
+
+# Apply IaC changes for an environment (review the plan first!)
+[group('railway')]
+railway-apply env="":
+    @if [[ -n "{{env}}" ]]; then railway config apply --environment "{{env}}"; else railway config apply; fi
