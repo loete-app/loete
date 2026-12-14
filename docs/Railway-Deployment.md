@@ -143,9 +143,44 @@ want fresh images before applying:
 gh workflow run ci.yml --ref main        # then watch: gh run watch
 ```
 
-> Note: `_build.yml` still resolves a legacy Cloud Run URL and passes an `API_URL` build arg to the
-> frontend image. `frontend/Dockerfile` no longer accepts that argument (the app now calls relative
-> `/api` URLs), so the warning is harmless — clean it up in a separate issue if you want CI logs quiet.
+### 0.6 Project tokens for CI — optional, not needed today
+
+CI now runs **without any Railway credential** (§Phase 6): pushes to `main` build and push images,
+Railway image auto-updates redeploy `test`, and production is promoted by a manual click or one
+local command (see Phase 5 / Phase 6). A token only adds capability: applying IaC from CI and
+proving that the running image matches the commit that built it.
+
+Create one **only if you are willing to verify your account**. Creating project tokens requires
+verification, which for a trial account means adding a payment method — otherwise you get:
+
+> _"Your account needs to be verified to create project tokens."_
+
+What is usable once verification exists (all tested 2026-12-14):
+
+| Token kind                               | `railway` CLI            | Raw GraphQL API          | Verdict                                          |
+| ---------------------------------------- | ------------------------ | ------------------------ | ------------------------------------------------ |
+| **Project token** (verification-gated)   | yes                      | yes                      | the only option that unlocks full CI automation  |
+| Account / workspace token                | rejected                 | reads work, writes unknown | too broad for a deploy secret; the CLI refuses it |
+| Your OAuth login session                 | yes, locally only        | —                        | expires within an hour; never fits CI            |
+
+Skip this section unless you hit that wall. If you do get a project token, create one **per target
+environment** — a project token is bound to the environment it was created for, so the `test` token
+must not be used against `production`. Store them as repository secrets:
+
+| Secret                    | Environment  | Unlocks                                                                   |
+| ------------------------- | ------------ | ------------------------------------------------------------------------ |
+| `RAILWAY_TOKEN_TEST`      | `test`       | _Actions → CI_ switches `verify-test` to `api` mode (applies IaC itself)  |
+| `RAILWAY_TOKEN_PRODUCTION` | `production` | the promotion workflow applies IaC and asserts the running digest         |
+
+```bash
+# Repository secrets (needs repo write access):
+gh secret set RAILWAY_TOKEN_TEST        # then paste the token when prompted
+gh secret set RAILWAY_TOKEN_PRODUCTION  # only if you want CI to apply production too
+```
+
+> Tokens are displayed once. If you lose one, revoke and create a new one — and update both the
+> repository secret and any local shell exports that used it. Without them everything still works;
+> DAST (`dast.yml`) degrades gracefully to its hardcoded fallback URL.
 
 ---
 
@@ -341,24 +376,40 @@ non-secret config.
 railway config apply --environment production         # or link to production first, then plain apply
 ```
 
-### 4.3 Enable image auto-updates (one-time per service)
+### 4.3 Image auto-updates (enabled for `test` via IaC)
 
-This is the piece that makes "merge to main → environment updates itself" work without a redeploy
-step:
-
-- Dashboard (the only place this toggle lives today): _frontend/backend service → Settings → Source
-  → Configure Auto Updates_ → enable, and set a maintenance window (e.g. night) for production.
-- IaC equivalent, if you want it version-controlled — add `autoUpdates` to the source in
-  `.railway/railway.ts` (supported for Docker Hub and GHCR image sources):
+This is the piece that makes "merge to main → `test` updates itself" work with no credentials in CI.
+It is declared in `.railway/railway.ts`, not clicked in a dashboard:
 
 ```ts
-source: image("ghcr.io/loete-app/loete/backend:latest", {
-  autoUpdates: { schedule: [{ day: 3, startHour: 2, endHour: 5 }] },   // Wed 02:00–05:00 UTC
-}),
+const appImage = (imageName: string) =>
+  isProduction ? image(imageName) : image(imageName, { autoUpdates: { type: "patch" } });
+
+source: appImage("ghcr.io/loete-app/loete/backend:latest"),
 ```
 
-Verify the rendered plan (`railway config plan --environment production --show-values`) before
-applying; `schedule` windows are UTC and must not cross midnight.
+- `type` selects the update policy (`disabled` | `patch` | `minor`). Our images are tagged `:latest`,
+  which Railway treats as a non-semver tag: it redeploys on **any** new push to that tag, so the policy
+  value matters mainly once you move to real version tags (§4.5).
+- Omitting `schedule` means Railway's default window — _Anytime_. A schedule is a list of weekly UTC
+  windows (`day` 0 = Sunday … 6 = Saturday, `startHour` 0–23 inclusive, `endHour` 1–24 exclusive);
+  a window cannot cross midnight.
+- Only Docker Hub and GHCR image sources support this — the SDK throws for anything else, so
+  `loete-db` (`pgvector/pgvector:pg17`) stays unaffected.
+- **Production is excluded on purpose.** Promotion must stay a deliberate act; enabling auto-updates
+  there would let any push to `main` reach production. Turn it on later by adding `autoUpdates` to the
+  production branch of `appImage()`, or per service in _Settings → Source → Configure Auto Updates_.
+
+Check the rendered diff before applying — it should be exactly one line per service:
+
+```bash
+railway config plan --environment test          # ~ Update frontend source.autoUpdates.type (null → "patch")
+railway config apply --environment test --yes
+```
+
+There is no CLI command for auto-updates (the GraphQL mutations `serviceInstanceAutoUpdateScheduleUpdate`
+and `…Snooze` exist but are not surfaced), so schedule changes made in the dashboard will be overwritten
+by the next IaC apply — keep them in this file.
 
 ### 4.4 Verify production
 
@@ -422,13 +473,22 @@ applying, or redeploy an older deployment (`railway deployment list`).
 
 1. Merge code to `main` → `ci.yml` runs lint/typecheck/tests/quality gates → `_build.yml` builds and
    pushes both images to ghcr.io as `:latest` **and** `:<commit-sha>`.
-2. Environments pick up the new images automatically if auto-updates are enabled (Phase 4.3);
-   otherwise trigger one of:
+2. `test` picks up the new image **automatically** — image auto-updates are declared in
+   `.railway/railway.ts` (Phase 4.3) and Railway redeploys when a new `:latest` digest appears in
+   ghcr.io. Detection is cached, so expect minutes to hours, not seconds. `production` never does this
+   on its own; promote it manually (§6). If you ever disable auto-updates, trigger a redeploy instead:
    ```bash
    railway redeploy -s backend        # or -s frontend, or switch env first
    ```
 3. Health checks gate the rollout — Railway promotes a new deployment only when the service's
    configured health endpoint returns 2xx, so a broken image never reaches the live deployment.
+4. After a **backend** redeploy, restart the frontend service too:
+   ```bash
+   railway redeploy -s frontend --yes        # or --environment <env>
+   ```
+   Its nginx caches the resolved address of `backend.railway.internal` for the process lifetime; the
+   old address dies with the old replica and every `/api/*` call then hangs until 502. See
+   Troubleshooting — this is the single most common "everything broke after a deploy" symptom.
 
 If `.railway/railway.ts` itself changes (new variables, resource edits), review and apply per
 environment as in Phases 2 and 4 — never skip `plan`.
@@ -443,7 +503,91 @@ secrets on every apply anyway.
 
 ---
 
-## Service configuration reference
+## Phase 6 — Continuous delivery (push → deploy, no Railway credentials in CI)
+
+Everything above is manual CLI work for the first deploy. From a push to `main` onward CI takes over —
+but **without** holding a Railway credential, because project tokens require account verification and
+the CLI will not accept anything else. Verified on 2026-12-14:
+
+| Credential                                | CLI (`RAILWAY_TOKEN` / `RAILWAY_API_TOKEN`) | Raw GraphQL (`Authorization: Bearer`) |
+| ----------------------------------------- | ------------------------------------------ | ------------------------------------- |
+| OAuth session token (your login)          | yes, locally                               | n/a                                   |
+| **Project token** (verification-gated)    | yes                                        | yes                                   |
+| Account / workspace token                 | **no** — `Unauthorized`, or _"A project token cannot target another project"_ | yes, for reads            |
+
+So the flow is: CI builds images, Railway's **image auto-updates** redeploy `test` when a new `:latest`
+digest lands in ghcr.io, and CI's last job only proves the running app is healthy — no auth needed.
+
+| Trigger                                     | What happens                                                                                                   |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Push to `main`                              | Tests → images (`_build.yml`) → auto-updates redeploy `test` → `verify-test` probes the live app publicly      |
+| Manual: _Promote production_                | Confirmation checkbox; applies IaC and asserts the digest only if `RAILWAY_TOKEN_PRODUCTION` is set           |
+
+`.github/workflows/_deploy-railway.yml` picks its mode from whether `RAILWAY_TOKEN` is passed in:
+
+**`api` mode** (project token available — e.g. a paid account later):
+
+1. installs the **pinned** Railway CLI (5.81.1 — the version this IaC was verified against, and the
+   minimum `railway config` needs),
+2. runs `railway config plan --detailed-exit-code` and **fails immediately if the plan would destroy
+   resources** — applies from CI are additive by design,
+3. applies `.railway/railway.ts` to the target environment,
+4. waits for both deployments to reach `SUCCESS` and asserts that the running image digest equals the
+   one built for this commit (so a stale or unreviewed image can never be served),
+5. resolves the frontend domain via the CLI.
+
+**`verify-only` mode** (no token — what `main` uses today): needs a `frontend_url` input, skips every
+CLI step, and probes with ~7.5 minutes of patience (`90 × 5 s`) because auto-update detection is
+cached and can take minutes to hours: `/healthz`, `/api/actuator/health` (nginx → backend over the
+private network) and `/api/categories` **with an `Origin` header** — a `403` here means the CORS
+regression is back, so the job fails fast instead of retrying.
+
+Promotion to production stays manual on purpose: `deploy-production.yml` gates behind a boolean input
+and sets `concurrency: railway-deploy-production`, so two promotions can never overlap. Without a
+production token it runs in `verify-only` mode and writes the exact promotion commands into the job
+summary; with one, it does the full deploy. A GitHub **Environment** with required reviewers is the
+stronger upgrade once repo admin access allows it — the checkbox works today without any setup.
+
+```bash
+just railway-promote production frontend backend   # local CLI session, pulls the newest :latest
+# or: dashboard → project loete → environment production → service → Deployments → redeploy
+```
+
+### Cost control while idle
+
+Measured usage on this project was **$0.0105 over ~74 h** (CPU $0.0027, memory $0.0078) ≈ **~$0.1 per
+month** at current sizing — the trial credits are barely scratched, so caps matter more than shutdowns.
+
+- `sleepApplication` (Railway's serverless mode) is enabled for `backend` and `frontend` in
+  **`test` only**; production keeps its containers running because a slept chain of frontend → backend
+  makes the first click after an idle period error-prone.
+- **Measured on 2026-12-14 (test env, ~8 min idle):** `frontend` reached `SLEEPING` (`stopped: true`) —
+  sleep works and is transparent: the first request took **1.6 s**, everything after was ~150 ms, and
+  `/api/categories` still returned 200 through the proxy. `backend`, however, **stayed awake** —
+  HikariCP's default `minimum-idle: 10` holds ten connections open to `loete-db`, and that internal
+  traffic counts as activity. `application.yml` now sets `hikari.minimum-idle: 0` with a 30 s
+  `idle-timeout` so the pool drains when unused; re-check after the next test deploy with
+  `railway service status -s backend -e test --json | jq .stopped`. A genuine API cold start is bounded
+  by Spring Boot's ~14 s startup, which is why sleep stays off in production until it is observed to be
+  safe.
+- Caveats that decide whether this saves anything: it applies at **container creation** (so a redeploy
+  is required), inactivity is measured by **outbound** traffic, and Railway's own health-check pings or
+  any open connection pool can keep a service awake — the HikariCP finding above is exactly that.
+- `railway usage limit set` needs a **paid subscription** — on trial it returns _"Usage limits require
+  an active subscription"_. Set soft ($5) and hard ($10) caps once you upgrade; at this burn rate a
+  hard cap will not bite for months, but it turns a runaway deployment into an invoice you never pay.
+
+Explicit stop/start, independent of `sleepApplication` (region is `iad`, services are named explicitly
+so nothing can be scaled by accident — never pass `loete-db`):
+
+```bash
+just railway-stop test                  # 0 replicas: billing stops
+just railway-start test backend frontend
+just railway-status test                # shows whether each service is stopped/sleeping
+just railway-deployments production backend frontend
+```
+
+---
 
 ### `backend`
 
@@ -456,10 +600,18 @@ secrets on every apply anyway.
 | `JWT_SECRET`             | `${{secret(96)}}`, sealed — HS512 requires ≥ 64 bytes                                                                                 |
 | `SERVER_PORT`            | `8080`                                                                                                                                |
 | `VIBE_SEARCH_ENABLED`    | `false` until an embeddings key is configured                                                                                         |
+| `CORS_ORIGINS`           | `https://*.up.railway.app` in production, plus `http://localhost:4200` in test — see the note below                                   |
 
 Health check: `/api/actuator/health` (must be UP, including DB connectivity).
-Optional integrations — all three are declared in `.railway/railway.ts` with `preserve()`, which
-means the file owns their _name_ but never overwrites a value you set on Railway:
+
+> **Why `CORS_ORIGINS` is set at all:** [`application.yml`](../backend/src/main/resources/application.yml)
+> defaults it to `http://localhost:4200`. Every browser request carries an `Origin` header — even
+> same-origin ones routed through the nginx proxy — and Spring rejects anything not listed with
+> `403 Invalid CORS request`, so login/register fail from any deployed frontend unless this is set.
+> Add a literal origin here if the app ever moves to a domain outside `*.up.railway.app`.
+
+Optional integrations — both are declared in `.railway/railway.ts` with `preserve()`, which means
+the file owns their _name_ but never overwrites a value you set on Railway:
 
 | Variable                                               | Purpose                                                |
 | ------------------------------------------------------ | ------------------------------------------------------ |
@@ -494,18 +646,22 @@ a sealed value; keep backend and DB passwords in sync when doing so.
 
 ## Troubleshooting
 
-| Symptom                                         | Cause / fix                                                                                                                                                                                                         |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/api/*` through the frontend returns `502`     | Backend service name ≠ `backend`, or the backend is not deployed in this environment → update the hostname in `frontend/nginx.conf` (`proxy_pass http://<name>.railway.internal:8080;`), rebuild and push the image |
-| Deployment stuck on health check (backend)      | Read logs: DB unreachable (service/volume name changed, Flyway failure), or missing `JWT_SECRET` in the `prod` profile                                                                                              |
-| Image pull failed / `unauthorized`              | ghcr package is private → make it public (Phase 0.4) or configure registry credentials on the service                                                                                                               |
-| `plan`/`apply` cannot find a configuration file | Run from the repo root or any subdirectory of it — the CLI walks up to the nearest `.railway/railway.ts`; override with `--file`                                                                                    |
-| `apply` removed variables you didn't declare    | The IaC file owns every variable on its services. Import first with `railway config pull --environment <env>` and merge what must survive into `.railway/railway.ts`, then plan again                               |
-| Login/token errors right after a redeploy       | Expected: secrets are generated per environment, so existing sessions/tokens are invalidated                                                                                                                        |
-| Test environment has no events                  | Profile list must contain `testdata`; check logs for `TestDataSeeder`; confirm `LOETE_SEED` is not `clear`                                                                                                          |
-| Production returns no events                    | `TICKETMASTER_API_KEY` unset — the sync job logs `Ticketmaster API key is not configured. Skipping event fetch.` Set it per Phase 4.4 and redeploy backend                                                          |
-| One health-check failure right after a deploy   | Expected on first boot (nginx binds port 4000 a few seconds after start, Railway retries); self-heals in ~a minute — act only if the checks above keep failing, then `railway redeploy -s <service> --yes`          |
-| Frontend shows old release                      | `index.html` is served `no-cache`, but asset URLs are fingerprinted — hard-refresh, or redeploy the frontend service                                                                                                |
+| Symptom                                                                        | Cause / fix                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/api/*` through the frontend returns `502`                                    | Backend service name ≠ `backend`, or the backend is not deployed in this environment → update the hostname in `frontend/nginx.conf` (`proxy_pass http://<name>.railway.internal:8080;`), rebuild and push the image                                                            |
+| Deployment stuck on health check (backend)                                     | Read logs: DB unreachable (service/volume name changed, Flyway failure), or missing `JWT_SECRET` in the `prod` profile                                                                                                                                                         |
+| Image pull failed / `unauthorized`                                             | ghcr package is private → make it public (Phase 0.4) or configure registry credentials on the service                                                                                                                                                                          |
+| `plan`/`apply` cannot find a configuration file                                | Run from the repo root or any subdirectory of it — the CLI walks up to the nearest `.railway/railway.ts`; override with `--file`                                                                                                                                               |
+| `apply` removed variables you didn't declare                                   | The IaC file owns every variable on its services. Import first with `railway config pull --environment <env>` and merge what must survive into `.railway/railway.ts`, then plan again                                                                                          |
+| Login/token errors right after a redeploy                                      | Expected: secrets are generated per environment, so existing sessions/tokens are invalidated                                                                                                                                                                                   |
+| Test environment has no events                                                 | Profile list must contain `testdata`; check logs for `TestDataSeeder`; confirm `LOETE_SEED` is not `clear`                                                                                                                                                                     |
+| Production returns no events                                                   | `TICKETMASTER_API_KEY` unset — the sync job logs `Ticketmaster API key is not configured. Skipping event fetch.` Set it per Phase 4.4 and redeploy backend                                                                                                                     |
+| One health-check failure right after a deploy                                  | Expected on first boot (nginx binds port 4000 a few seconds after start, Railway retries); self-heals in ~a minute — act only if the checks above keep failing, then `railway redeploy -s <service> --yes`                                                                     |
+| Every `/api/*` call hangs, nginx logs `upstream timed out … no live upstreams` | nginx caches the resolved address of `backend.railway.internal` for its process lifetime; a backend redeploy issues a new container address and the cached one is dead. Backend logs still look healthy — run `railway redeploy -s frontend --yes <env>` to force a re-resolve. `frontend/nginx.conf` now resolves per request instead; if `/api/*` returns `502` **after** that image shipped, revert the `resolver`/`set $backend_upstream` block and fall back to the redeploy above |
+| A CI deploy fails with `Unauthorized` / "environment not found"            | Only possible in `api` mode, i.e. when a project token secret exists. Project tokens are bound to one environment: `RAILWAY_TOKEN_TEST` must target `test`, `_Promote production_ uses `RAILWAY_TOKEN_PRODUCTION`. The verify-only job never runs the CLI — see §0.6 |
+| An `api`-mode deploy fails on "Plan would destroy resources"               | `.railway/railway.ts` diverges from the live environment in a destructive way (resource removed/renamed). Review locally with `railway config plan --environment <env>` first; never force it through CI                                                       |
+| A service in `test` stays awake despite `sleepApplication`                  | Railway health-check pings and open connection pools count as activity. Measure before assuming savings (`railway status`, deployment list); fall back to `just railway-stop test` / `just railway-start test`                                                        |
+| Frontend shows old release                                                     | `index.html` is served `no-cache`, but asset URLs are fingerprinted — hard-refresh, or redeploy the frontend service                                                                                                                                                           |
 
 ---
 
@@ -526,18 +682,29 @@ railway config apply
 railway logs -s backend -f
 railway domain -s frontend && export FRONTEND_URL=...
 
-# production promote (Phase 4)
-railway config plan --environment production
-railway config apply --environment production
+# promote production — pick one (no token needed either way)
+just railway-promote production frontend backend   # local session; redeploy-from-source
+railway config plan --environment production        # review, then apply if you must
 
 # day to day (Phase 5)
-railway redeploy -s backend        # manual rollout trigger
 railway environment                # switch environment interactively
 railway status                     # where am I?
+just railway-deployments test      # recent deployments + image digests per service
+
+# cost control (Phase 6)
+just railway-stop test             # scale test to 0 replicas (stops billing)
+just railway-start test            # scale back up
+just railway-status test           # stopped / sleeping per service
 ```
 
 Justfile recipes: `just railway-setup`, `just railway-login`, `just railway-link`,
-`just railway-plan [env]`, `just railway-apply [env]`.
+`just railway-plan [env]`, `just railway-apply [env]`, plus the Phase 6 helpers
+(`railway-stop`, `railway-start`, `railway-status`, `railway-deployments`, `railway-promote`).
+
+Pushes to `main` no longer need any of the above: CI builds and pushes the images, Railway image
+auto-updates then redeploy `test` on their own (within its update-cache window). Production is
+promoted by hand — dashboard **Redeploy**, _Actions → **Promote production_ (verify-only unless a
+token exists), or `just railway-promote` from your terminal.
 
 ---
 
@@ -546,13 +713,15 @@ Justfile recipes: `just railway-setup`, `just railway-login`, `just railway-link
 | Requirement                                   | How it is covered here                                                                                                                                                                                      |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 4.2 Consistent test environment, Docker-based | Isolated Railway `test` environment with the identical image/DB configuration as production; demo data seeding; access controlled via Railway project membership                                            |
-| 5.2 Delivery services + automation            | **Railway Infrastructure as Code** (`.railway/railway.ts`, CLI `plan`/`apply`, private networking, health checks, persistent volume) — declarative, version-controlled in git, reproducible per environment |
+| 5.2 Delivery services + automation            | **Railway Infrastructure as Code** (`.railway/railway.ts`, CLI `plan`/`apply`, private networking, health checks, persistent volume) — declarative, version-controlled in git, reproducible per environment; Railway image auto-updates then redeploy `test` on every push to main, and promotion is manual (§Phase 6)   |
 | 5.3 Components + artifact repositories        | Docker images built by GitHub Actions and published to ghcr.io (the team's registry); lint/typecheck/tests run before any image is pushed                                                                   |
 | 5.4 Packaging / release process               | Images are the deployable unit; CI pushes `:latest` + `:<commit-sha>` tags, sha pinning gives auditable releases, documented update/rollback flow, health-checked zero-downtime rollouts                    |
 
 ## Related files
 
 - [`.railway/railway.ts`](../.railway/railway.ts) — Infrastructure as Code (source of truth)
+- [`.github/workflows/_deploy-railway.yml`](../.github/workflows/_deploy-railway.yml) — reusable deploy job; `api` mode applies IaC when a token is passed, otherwise `verify-only` just probes the public URL
+- [`.github/workflows/deploy-production.yml`](../.github/workflows/deploy-production.yml) — manual promotion to production
 - [`frontend/nginx.conf`](../frontend/nginx.conf) — SPA + `/api` reverse proxy + health endpoint
 - [`compose.yaml`](../compose.yaml) — local development parity reference
 - [`.github/workflows/_build.yml`](../.github/workflows/_build.yml) — build & push pipeline to ghcr.io (run by [`ci.yml`](../.github/workflows/ci.yml))

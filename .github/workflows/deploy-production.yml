@@ -1,0 +1,49 @@
+name: Deploy production to Railway
+
+# Production is never deployed automatically. A push to main builds the images and `test` picks
+# them up via Railway image auto-updates (see ci.yml); promoting that build to production is a
+# deliberate, manual action here — re-run this workflow and tick the confirmation checkbox.
+#
+# If repository secret `RAILWAY_TOKEN_PRODUCTION` (a project-scoped token for the production
+# environment) is set, this workflow applies IaC and proves the running image digest matches.
+# Without it — and Railway project tokens require account verification — CI runs in verify-only
+# mode: it checks production health publicly and prints the promotion commands to run instead.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: "Deploy the current :latest images to production"
+        type: boolean
+        default: false
+
+concurrency:
+  group: railway-deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  confirm:
+    name: Require explicit confirmation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail when production was not confirmed
+        if: ${{ ! inputs.confirm_production }}
+        run: |
+          echo '::error::Production deployment was not confirmed. Re-run this workflow and tick "Deploy the current :latest images to production".'
+          exit 1
+
+      - name: Confirmed
+        run: echo "Confirmed — promoting the current production environment from ghcr.io :latest." >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Promote production
+    needs: confirm
+    uses: ./.github/workflows/_deploy-railway.yml
+    with:
+      environment: production
+      frontend_url: https://frontend-production-9d14c3eb.up.railway.app
+    secrets:
+      railway_token: ${{ secrets.RAILWAY_TOKEN_PRODUCTION }}

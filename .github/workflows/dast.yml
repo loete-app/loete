@@ -7,31 +7,29 @@ on:
   workflow_dispatch:
     inputs:
       target_url:
-        description: "Override target URL (defaults to the deployed frontend)"
+        description: "Override target URL (defaults to the deployed production frontend)"
         required: false
         type: string
 
 permissions:
   contents: read
-  id-token: write
-  issues: write
 
 jobs:
   zap-baseline:
     runs-on: ubuntu-latest
     env:
-      REGION: europe-west1
-      FRONTEND_SERVICE: loete-frontend
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN_PRODUCTION }}
+      PROJECT_ID: 6b16f903-4a41-4af2-af2d-929644fee8c3
+      # Fallback used when the Railway token is not configured — the generated domain is stable
+      # unless the service is recreated. Override per run with the `target_url` input instead.
+      DEFAULT_FRONTEND_URL: https://frontend-production-9d14c3eb.up.railway.app
+
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - id: auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
-          service_account: ${{ secrets.GCP_SA_EMAIL }}
-
-      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Install pinned Railway CLI
+        if: env.RAILWAY_TOKEN != ''
+        run: npm install --global @railway/cli@5.81.1
 
       - name: Resolve target URL
         id: target
@@ -39,11 +37,22 @@ jobs:
           OVERRIDE: ${{ inputs.target_url }}
         run: |
           if [ -n "$OVERRIDE" ]; then
-            echo "url=$OVERRIDE" >> "$GITHUB_OUTPUT"
-          else
-            URL=$(gcloud run services describe "$FRONTEND_SERVICE" --region "$REGION" --format 'value(status.url)')
-            echo "url=$URL" >> "$GITHUB_OUTPUT"
+            echo "url=${OVERRIDE}" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          # Resolve from the deployed service so a domain change is picked up automatically.
+          if [ -n "$RAILWAY_TOKEN" ]; then
+            url="$(railway domain list -s frontend --environment production --project "$PROJECT_ID" --json 2>/dev/null \
+              | jq -r '.domains[0].domain // empty' || true)"
+            if [ -n "$url" ]; then
+              echo "url=https://${url}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "::warning::Could not resolve the production domain from Railway; falling back to ${DEFAULT_FRONTEND_URL}."
+          echo "url=${DEFAULT_FRONTEND_URL}" >> "$GITHUB_OUTPUT"
 
       - name: Warm up target
         env:

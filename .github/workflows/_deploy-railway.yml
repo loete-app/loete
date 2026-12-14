@@ -1,0 +1,250 @@
+name: Deploy to Railway
+
+# Reusable deploy job for a single environment.
+#
+# Two modes, decided by whether `RAILWAY_TOKEN` is set for the caller:
+#
+#   api         Full path — applies `.railway/railway.ts` (plan gate refuses destroys), then waits
+#               until the running deployment matches this commit's image digest. Needs a
+#               *project-scoped* token bound to the target environment (see docs/Railway-Deployment.md).
+#   verify-only Public checks only — no Railway credentials. Used when deploys are driven by
+#               Railway image auto-updates (test): push to main builds `:latest`, Railway redeploys,
+#               and this job just proves the running app is healthy.
+#
+# The deploy itself is idempotent: applying an unchanged configuration is a no-op.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Railway environment to deploy (test or production)"
+        required: true
+        type: string
+      backend_digest:
+        description: "sha256 digest of the backend image built for this commit. When set, the running deployment must match it — proof that production never serves an unreviewed image."
+        required: false
+        type: string
+      frontend_digest:
+        description: "sha256 digest of the frontend image built for this commit"
+        required: false
+        type: string
+      frontend_url:
+        description: "Public frontend URL, required in verify-only mode (when no Railway token is available)"
+        required: false
+        type: string
+    secrets:
+      railway_token:
+        description: "Project-scoped Railway token for the target environment. Optional — leave empty to run verify-only."
+        required: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }} to Railway
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      RAILWAY_TOKEN: ${{ secrets.railway_token }}
+      PROJECT_ID: 6b16f903-4a41-4af2-af2d-929644fee8c3
+      ENVIRONMENT: ${{ inputs.environment }}
+      BACKEND_DIGEST: ${{ inputs.backend_digest }}
+      FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
+      FRONTEND_URL_INPUT: ${{ inputs.frontend_url }}
+      # Pinned to the version this IaC was verified against locally. `railway config` needs >= 5.42.1.
+      CLI_VERSION: "5.81.1"
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Decide mode
+        id: mode
+        run: |
+          if [ -n "${RAILWAY_TOKEN}" ]; then
+            echo "mode=api" >> "$GITHUB_OUTPUT"
+            # API mode trusts its own rollout check, so it retries briefly. Verify-only mode waits
+            # for Railway image auto-updates to notice the new digest (minutes to hours).
+            echo "patience=24" >> "$GITHUB_OUTPUT"
+            echo "::notice::Railway token present — applying IaC and verifying the running image digest."
+          else
+            echo "mode=verify-only" >> "$GITHUB_OUTPUT"
+            echo "patience=90" >> "$GITHUB_OUTPUT"
+            if [ -z "${FRONTEND_URL_INPUT}" ]; then
+              echo "::error::No RAILWAY_TOKEN secret and no frontend_url input — verify-only mode needs a public URL for the ${ENVIRONMENT} environment."
+              exit 1
+            fi
+            echo "url=${FRONTEND_URL_INPUT}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install pinned Railway CLI
+        if: steps.mode.outputs.mode == 'api'
+        run: npm install --global @railway/cli@"${CLI_VERSION}"
+
+      - name: Assert CLI version supports IaC
+        if: steps.mode.outputs.mode == 'api'
+        run: |
+          installed="$(railway --version | tr -d '[:space:]')"
+          oldest="$(printf '%s\n' "5.42.1" "$installed" | sort -V | head -n1)"
+          if [ "$oldest" != "5.42.1" ]; then
+            echo "::error::Railway CLI ${installed} is older than 5.42.1 — railway config needs IaC support."
+            exit 1
+          fi
+          echo "Using Railway CLI ${installed}"
+
+      - name: Plan and refuse destructive changes
+        if: steps.mode.outputs.mode == 'api'
+        run: |
+          plan="${RUNNER_TEMP}/plan.txt"
+          set +e
+          railway config plan --environment "$ENVIRONMENT" --project "$PROJECT_ID" --detailed-exit-code > "$plan" 2>&1
+          rc=$?
+          set -e
+          case "$rc" in
+            0 | 2) ;;
+            *)
+              cat "$plan"
+              echo "::error::railway config plan failed (exit ${rc})."
+              exit 1
+              ;;
+          esac
+          # A plan that would destroy resources is a hard stop: applies are additive by design, and
+          # a destructive change must be reviewed by a human locally, never pushed through CI.
+          destroys="$(grep -oE '[0-9]+ to destroy' "$plan" | awk '{ sum += $1 } END { print sum + 0 }')"
+          if [ "$destroys" -gt 0 ]; then
+            cat "$plan"
+            echo "::error::Plan would destroy ${destroys} resource(s). Refusing to apply — review locally first."
+            exit 1
+          fi
+
+      - name: Apply IaC
+        if: steps.mode.outputs.mode == 'api'
+        run: railway config apply --environment "$ENVIRONMENT" --project "$PROJECT_ID" --yes
+
+      - name: Wait for rollout and verify the running image
+        if: steps.mode.outputs.mode == 'api'
+        run: |
+          wait_for_deploy() {
+            local service="$1" expected_digest="$2" deadline=$((SECONDS + 600))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              json="$(railway deployment list -p "$PROJECT_ID" -s "$service" -e "$ENVIRONMENT" --limit 1 --json 2>/dev/null || true)"
+              if [ -z "$json" ] || [ "$json" = "[]" ]; then
+                sleep 5
+                continue
+              fi
+              status="$(jq -r '.[0].status // "UNKNOWN"' <<<"$json" 2>/dev/null || echo UNKNOWN)"
+              if [ "$status" = "SUCCESS" ]; then
+                digest="$(jq -r '.[0].meta.imageDigest // empty' <<<"$json" 2>/dev/null || true)"
+                if [ -n "$expected_digest" ] && [ "$digest" != "$expected_digest" ]; then
+                  echo "::error::${service} is running ${digest}, but this commit built ${expected_digest}."
+                  return 1
+                fi
+                echo "${service} deployed (image digest: ${digest:-unknown})"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::Timed out waiting for ${service} to finish deploying."
+            railway deployment list -p "$PROJECT_ID" -s "$service" -e "$ENVIRONMENT" --limit 3 || true
+            return 1
+          }
+
+          wait_for_deploy backend "$BACKEND_DIGEST"
+          wait_for_deploy frontend "$FRONTEND_DIGEST"
+
+      # In api mode the domain is authoritative and comes from Railway; verify-only mode uses the
+      # URL passed in by the caller.
+      - id: url
+        name: Resolve frontend URL
+        run: |
+          if [ "${{ steps.mode.outputs.mode }}" = "api" ]; then
+            json="$(railway domain list -s frontend -e "$ENVIRONMENT" --project "$PROJECT_ID" --json 2>/dev/null || true)"
+            url="$(jq -r '.domains[0].domain // empty' <<<"$json" 2>/dev/null || true)"
+            if [ -z "$url" ]; then
+              echo "::error::No generated domain found for the frontend service."
+              exit 1
+            fi
+          else
+            url="${FRONTEND_URL_INPUT}"
+          fi
+          echo "url=https://${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Promotion guidance (verify-only)
+        if: steps.mode.outputs.mode == 'verify-only' && env.ENVIRONMENT == 'production'
+        run: |
+          {
+            echo "## Railway — production is not deployed from CI"
+            echo ""
+            echo "No project token is available to this workflow, so it cannot apply IaC or confirm the running image."
+            echo "Promote manually instead:"
+            echo ""
+            echo "- Dashboard: project \`loete\` → environment \`production\` → service \`frontend\`/\`backend\` → **Deployments** → redeploy (redeploys the current \`ghcr.io … :latest\` digest)"
+            echo "- Locally: \`railway service redeploy -s frontend -e production --from-source --yes\`, then repeat for \`backend\`"
+            echo ""
+            echo "Everything below is a health check of what is already running in production."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify deployment
+        env:
+          FRONTEND_URL: ${{ steps.url.outputs.url }}
+          PATIENCE: ${{ steps.mode.outputs.patience }}
+        run: |
+          # Every request carries an Origin header, so a 403 here means the CORS allow-list is
+          # broken — that was the bug this check exists to prevent (see docs/Railway-Deployment.md).
+          probe() {
+            local path="$1" want="$2" origin="${3:-}" attempts="$PATIENCE" i=0 code
+            local -a curl_opts=()
+            if [ -n "$origin" ]; then
+              curl_opts+=(-H "Origin: ${origin}")
+            fi
+
+            while [ "$i" -lt "$attempts" ]; do
+              code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 \
+                "${curl_opts[@]}" "${FRONTEND_URL}${path}" || true)"
+              if [ "$code" = "$want" ]; then
+                echo "OK   ${path} -> ${code}"
+                return 0
+              fi
+              # Retried codes are transient (502/503 while the new container boots). A 403 is a
+              # hard failure: fail fast instead of burning two minutes on it.
+              if [ "$code" != "403" ]; then
+                sleep 5
+                i=$((i + 1))
+              else
+                break
+              fi
+            done
+
+            echo "::error::${path} never returned ${want} (last response: ${code:-none})."
+            return 1
+          }
+
+          probe "/healthz" "200" ""                 # frontend itself is up
+          probe "/api/actuator/health" "200" ""     # nginx -> backend over the private network
+          probe "/api/categories" "200" "https://loete-ci-check.up.railway.app"
+
+          # 401 proves the security chain and CORS both work; a 403 here would be the regression.
+          login_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST \
+            "${FRONTEND_URL}/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: https://loete-ci-check.up.railway.app' \
+            -d '{"email":"ci-verify@example.com","password":"not-a-real-password"}' || true)"
+          if [ "$login_code" != "401" ]; then
+            echo "::error::POST /api/auth/login returned ${login_code:-none}, expected 401 (bad credentials)."
+            exit 1
+          fi
+          echo "OK   /api/auth/login -> 401"
+
+      - name: Summary
+        run: |
+          {
+            echo "## Railway — \`${ENVIRONMENT}\` (${steps.mode.outputs.mode})"
+            echo ""
+            echo "- Frontend: ${{ steps.url.outputs.url }}"
+            echo "- Commit: \`${{ github.sha }}\` on \`${{ github.ref_name }}\`"
+            if [ -n "$BACKEND_DIGEST" ]; then
+              echo "- Backend image digest: \`${BACKEND_DIGEST}\`"
+            fi
+            if [ -n "$FRONTEND_DIGEST" ]; then
+              echo "- Frontend image digest: \`${FRONTEND_DIGEST}\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

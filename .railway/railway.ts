@@ -29,6 +29,12 @@ import {
 export default defineRailway((ctx) => {
   const isProduction = ctx.isEnvironment("production");
 
+  // `test` follows main through Railway image auto-updates: CI holds no project token, so a push
+  // to main only builds and pushes `:latest`, and Railway redeploys when the digest changes.
+  // Production is excluded on purpose — promotion stays a manual action (docs §4.3, §6).
+  const appImage = (imageName: string) =>
+    isProduction ? image(imageName) : image(imageName, { autoUpdates: { type: "patch" } });
+
   // ── Database ────────────────────────────────────────────────────────────
   // Image + env vars mirror compose.yaml so local dev and Railway behave the same.
   // `region`/`sizeMB` are declared because Railway re-fills its own defaults for omitted
@@ -53,7 +59,7 @@ export default defineRailway((ctx) => {
 
   // ── Backend API ─────────────────────────────────────────────────────────
   const backend = service("backend", {
-    source: image("ghcr.io/loete-app/loete/backend:latest"),
+    source: appImage("ghcr.io/loete-app/loete/backend:latest"),
     env: {
       // Private-network address of the database (hostname derives from its service name).
       DATABASE_URL: "jdbc:postgresql://loete-db.railway.internal:5432/loete",
@@ -80,17 +86,22 @@ export default defineRailway((ctx) => {
       EMBEDDINGS_API_KEY: preserve(),
     },
     healthcheck: "/api/actuator/health",
+    // Serverless (formerly App-Sleeping): containers are stopped after a period of inactivity and
+    // cold-booted on the next request. Saves compute credits while the stack is idle — see
+    // docs/Railway-Deployment.md for the caveats that matter before enabling it in production.
+    deploy: { sleepApplication: !isProduction },
   });
 
   // ── Frontend ────────────────────────────────────────────────────────────
   // nginx listens on a fixed port 4000 (see frontend/nginx.conf); the PORT
   // variable tells Railway which port to route and health-check.
   const frontend = service("frontend", {
-    source: image("ghcr.io/loete-app/loete/frontend:latest"),
+    source: appImage("ghcr.io/loete-app/loete/frontend:latest"),
     env: {
       PORT: "4000",
     },
     healthcheck: "/healthz",
+    deploy: { sleepApplication: !isProduction },
   });
 
   // `variables` defaults to managed: this file owns every variable on its services. Anything added

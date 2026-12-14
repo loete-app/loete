@@ -223,6 +223,13 @@ seed-test-clear:
 
 # ── Railway (Infrastructure as Code) ───────────────────────────────────────
 
+# Project ID of the `loete` project — passed explicitly because a name is ambiguous
+# and the CLI does not accept a bare project id for some subcommands.
+railway-project := "6b16f903-4a41-4af2-af2d-929644fee8c3"
+
+# Region both environments are deployed in (see `railway deployment list --json`).
+railway-region := "iad"
+
 # Install the Railway SDK used by .railway/railway.ts (once per clone)
 [group('railway')]
 railway-setup:
@@ -247,3 +254,59 @@ railway-plan env="":
 [group('railway')]
 railway-apply env="":
     @if [[ -n "{{env}}" ]]; then railway config apply --environment "{{env}}"; else railway config apply; fi
+
+# Deployment status per service, including whether it is stopped or sleeping.
+# Usage: just railway-status <environment> [service...] — e.g. `just railway-status test`
+[group('railway')]
+railway-status env *services:
+    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-status <environment> [service...]" >&2; exit 1; fi; \
+    for s in {{services}}; do \
+        echo "--- $s ---"; \
+        railway service status -p "{{railway-project}}" -s "$s" -e "{{env}}"; \
+    done
+
+# Scale services to zero replicas — stops compute billing while the stack is idle.
+# Never pass loete-db: nothing can wake the API up if its database is down.
+# Usage: just railway-stop <environment> [service...] — e.g. `just railway-stop test`
+[group('railway')]
+railway-stop env *services:
+    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-stop <environment> [service...]" >&2; exit 1; fi; \
+    for s in {{services}}; do \
+        echo "stopping $s"; \
+        railway scale "{{railway-region}}"=0 -p "{{railway-project}}" -s "$s" -e "{{env}}"; \
+    done
+
+# Scale services back to one replica (after railway-stop, or before enabling sleep).
+# Usage: just railway-start <environment> [service...] — e.g. `just railway-start test backend frontend`
+[group('railway')]
+railway-start env *services:
+    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-start <environment> [service...]" >&2; exit 1; fi; \
+    for s in {{services}}; do \
+        echo "starting $s"; \
+        railway scale "{{railway-region}}"=1 -p "{{railway-project}}" -s "$s" -e "{{env}}"; \
+    done
+
+# Print recent deployments per service so a just-applied change can be confirmed.
+# Usage: just railway-deployments <environment> [service...] — e.g. `just railway-deployments production backend frontend`
+[group('railway')]
+railway-deployments env *services:
+    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-deployments <environment> [service...]" >&2; exit 1; fi; \
+    for s in {{services}}; do \
+        echo "--- $s ---"; \
+        railway deployment list -p "{{railway-project}}" -s "$s" -e "{{env}}" --limit 10; \
+    done
+
+# Redeploy services so they pull the newest :latest image from ghcr — the manual promotion step
+# used when CI has no Railway project token (see deploy-production.yml and .railway/README.md).
+# Usage: just railway-promote <environment> [service...] — e.g. `just railway-promote production frontend backend`
+[group('railway')]
+railway-promote env *services:
+    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-promote <environment> [service...]" >&2; exit 1; fi; \
+    for s in {{services}}; do \
+        echo "--- redeploying $s in {{env}} ---"; \
+        railway service redeploy -p "{{railway-project}}" -s "$s" -e "{{env}}" --from-source --yes; \
+    done
+
+# Sleep-on-idle is configured per environment in .railway/railway.ts. Compute usage limits need a
+# paid subscription (`railway usage limit set` returns "Usage limits require an active subscription"
+# on trial), so cost control here relies on sleepApplication + the recipes above instead.

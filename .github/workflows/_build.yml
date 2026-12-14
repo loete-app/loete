@@ -1,19 +1,23 @@
 name: Build & push images
 
+# Builds both images and pushes them to GitHub Container Registry under `:latest` and `:<sha>`.
+# The deploy step in ci.yml pulls `:latest`, so pushing this job is what makes new code reachable.
+
 on:
   workflow_call:
-    inputs:
-      region:
-        required: true
-        type: string
-      backend_service:
-        required: true
-        type: string
-    secrets:
-      GCP_WIF_PROVIDER:
-        required: true
-      GCP_SA_EMAIL:
-        required: true
+    outputs:
+      backend_image:
+        description: "Backend image repository (ghcr.io/...)"
+        value: ${{ jobs.build.outputs.backend_image }}
+      backend_digest:
+        description: "sha256 digest of the pushed backend image"
+        value: ${{ jobs.build.outputs.backend_digest }}
+      frontend_image:
+        description: "Frontend image repository (ghcr.io/...)"
+        value: ${{ jobs.build.outputs.frontend_image }}
+      frontend_digest:
+        description: "sha256 digest of the pushed frontend image"
+        value: ${{ jobs.build.outputs.frontend_digest }}
 
 jobs:
   build:
@@ -21,11 +25,15 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
 
     env:
-      REGION: ${{ inputs.region }}
-      BACKEND_SERVICE: ${{ inputs.backend_service }}
+      COMMIT_SHA: ${{ github.sha }}
+
+    outputs:
+      backend_image: ${{ steps.backend-image.outputs.image }}
+      backend_digest: ${{ steps.backend-image.outputs.digest }}
+      frontend_image: ${{ steps.frontend-image.outputs.image }}
+      frontend_digest: ${{ steps.frontend-image.outputs.digest }}
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -38,27 +46,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve backend Cloud Run URL
-        id: backend-url
-        env:
-          SERVICE: ${{ env.BACKEND_SERVICE }}
-        run: |
-          URL=$(gcloud run services describe "$SERVICE" \
-            --region "$REGION" \
-            --format 'value(status.url)' \
-            2>/dev/null || echo "")
-
-          if [ -z "$URL" ]; then
-            echo "Backend service does not yet exist; building frontend with placeholder API_URL."
-            echo "url=http://localhost:8080/api" >> "$GITHUB_OUTPUT"
-          else
-            echo "url=${URL}/api" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build and push backend image
         id: backend-image
-        env:
-          COMMIT_SHA: ${{ github.sha }}
         working-directory: backend
         run: |
           REPOSITORY=$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
@@ -77,16 +66,12 @@ jobs:
 
       - name: Build and push frontend image
         id: frontend-image
-        env:
-          COMMIT_SHA: ${{ github.sha }}
-          API_URL: ${{ steps.backend-url.outputs.url }}
         working-directory: frontend
         run: |
           REPOSITORY=$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           IMAGE_BASE="ghcr.io/${REPOSITORY}/frontend"
 
           docker build \
-            --build-arg "API_URL=${API_URL}" \
             -t "${IMAGE_BASE}:${COMMIT_SHA}" \
             -t "${IMAGE_BASE}:latest" .
 

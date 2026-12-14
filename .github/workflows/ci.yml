@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: false
 
 # Reusable workflows can only request permissions the caller already has.
@@ -33,12 +33,6 @@ jobs:
     uses: ./.github/workflows/_sonar.yml
     secrets: inherit
 
-  infra-check:
-    uses: ./.github/workflows/_infra.yml
-    with:
-      mode: check
-    secrets: inherit
-
   # ── Security: shift-left ─────────────────────────────────────────────
   security-static:
     uses: ./.github/workflows/_security-static.yml
@@ -48,45 +42,32 @@ jobs:
 #    needs: [frontend, backend]
 #    uses: ./.github/workflows/_e2e.yml
 
-  # ── Build & push images ──────────────────────────────────────────────
+  # ── Build & push images (main only) ────────────────────────────────
   build:
     needs: [frontend, backend]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     uses: ./.github/workflows/_build.yml
-    with:
-      region: europe-west1
-      backend_service: loete-backend
-    secrets: inherit
 
-  # ── Security: built images ──────────────────────────────────────────
+  # ── Security: built images (runs in parallel with verify-test) ───────
   security-images:
     needs: build
     uses: ./.github/workflows/_security-images.yml
     with:
-      region: europe-west1
-      ar_repo: loete
+      backend_digest: ${{ needs.build.outputs.backend_digest }}
+      frontend_digest: ${{ needs.build.outputs.frontend_digest }}
     secrets: inherit
 
-  # ── Migrate → deploy → infra apply ──────────────────────────────────
-  migrate:
+  # ── Verify the `test` deployment (main only) ──────────────────────────
+  # Pushing to main builds and pushes `:latest`; Railway image auto-updates then redeploy `test`
+  # (service Settings → Source → Configure Auto Updates). This job holds no Railway credentials —
+  # it needs a project token only to apply IaC or prove the running digest, which auto-updates
+  # make unnecessary. Production is never deployed from here.
+  verify-test:
     needs: build
-    uses: ./.github/workflows/_migrate.yml
-    secrets: inherit
-
-  deploy:
-    needs: migrate
-    uses: ./.github/workflows/_deploy.yml
-    with:
-      region: europe-west1
-      ar_repo: loete
-      backend_service: loete-backend
-      frontend_service: loete-frontend
-    secrets: inherit
-
-  infra-apply:
-    needs: [deploy, infra-check]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: ./.github/workflows/_infra.yml
+    uses: ./.github/workflows/_deploy-railway.yml
     with:
-      mode: apply
-    secrets: inherit
+      environment: test
+      backend_digest: ${{ needs.build.outputs.backend_digest }}
+      frontend_digest: ${{ needs.build.outputs.frontend_digest }}
+      frontend_url: https://frontend-test-1a9591eb.up.railway.app

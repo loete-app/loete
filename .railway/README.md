@@ -49,7 +49,22 @@ railway config apply --yes --confirm-destructive    # non-interactive; destructi
 ```
 
 Or use the justfile recipes: `just railway-setup`, `just railway-login`, `just railway-link`,
-`just railway-plan [env]`, `just railway-apply [env]`.
+`just railway-plan [env]`, `just railway-apply [env]`, `just railway-stop|start <env> [service...]`,
+`just railway-status <env> [service...]`.
+
+## Automation
+
+A push to `main` builds and pushes both images (`:latest` + `:<commit-sha>`); Railway image
+auto-updates (configured in this file for `test`) then redeploy the test services on their own —
+CI holds no Railway credentials for that. The reusable job
+[`_deploy-railway.yml`](../.github/workflows/_deploy-railway.yml) runs in `api` mode only when a
+project token is passed as a secret; without one it falls back to `verify-only`, probing the public
+URL. Production is promoted by hand — dashboard **Redeploy**, _Actions → Promote production_, or
+`just railway-promote production frontend backend`.
+
+`sleepApplication` is on for `backend`/`frontend` in **test only**, so an idle test environment stops
+incurring compute costs; production stays awake. See the measurement and caveats in
+[`docs/Railway-Deployment.md`](../docs/Railway-Deployment.md) (Phase 6).
 
 ## Environments
 

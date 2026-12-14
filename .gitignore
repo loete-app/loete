@@ -36,3 +36,6 @@ node_modules/
 
 # Railway CLI local link state (contains a project token — never commit)
 .railway/project.json
+
+# Local-only workspace/API token for deploy tooling; paste value into this file, never commit
+.railway/ci-token.local

@@ -1,5 +1,11 @@
 # Löte Infrastructure
 
+> **Superseded — GCP Terraform is no longer applied.** Deployment runs entirely on Railway via
+> `.railway/railway.ts` (see `docs/Railway-Deployment.md`). This tree is kept for static analysis
+> only: `_security-static.yml` → job `iac` lints it with tfsec. Nothing in CI plans or applies it,
+> and the `infra-*` justfile recipes no longer target a live environment. Remove this directory
+> once that lint job is retired.
+
 OpenTofu configuration for Löte on Google Cloud Platform. Region `europe-west6` (Zurich).
 
 ## Architecture
