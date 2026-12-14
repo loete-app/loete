@@ -87,9 +87,10 @@ export default defineRailway((ctx) => {
     },
     healthcheck: "/api/actuator/health",
     // Serverless (formerly App-Sleeping): containers are stopped after a period of inactivity and
-    // cold-booted on the next request. Saves compute credits while the stack is idle — see
-    // docs/Railway-Deployment.md for the caveats that matter before enabling it in production.
-    deploy: { sleepApplication: !isProduction },
+    // cold-booted on the next request — compute credits stop accruing while the stack sleeps.
+    // Enabled in both environments; see docs/Railway-Deployment.md for wake-up latency and the
+    // caveats (health-check pings do not keep services awake, outbound traffic counts as activity).
+    deploy: { sleepApplication: true },
   });
 
   // ── Frontend ────────────────────────────────────────────────────────────
@@ -101,7 +102,7 @@ export default defineRailway((ctx) => {
       PORT: "4000",
     },
     healthcheck: "/healthz",
-    deploy: { sleepApplication: !isProduction },
+    deploy: { sleepApplication: true },
   });
 
   // `variables` defaults to managed: this file owns every variable on its services. Anything added

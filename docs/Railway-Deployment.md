@@ -482,13 +482,12 @@ applying, or redeploy an older deployment (`railway deployment list`).
    ```
 3. Health checks gate the rollout — Railway promotes a new deployment only when the service's
    configured health endpoint returns 2xx, so a broken image never reaches the live deployment.
-4. After a **backend** redeploy, restart the frontend service too:
-   ```bash
-   railway redeploy -s frontend --yes        # or --environment <env>
-   ```
-   Its nginx caches the resolved address of `backend.railway.internal` for the process lifetime; the
-   old address dies with the old replica and every `/api/*` call then hangs until 502. See
-   Troubleshooting — this is the single most common "everything broke after a deploy" symptom.
+4. After a **backend** redeploy, the frontend does not need restarting: `frontend/nginx.conf`
+   re-resolves `backend.railway.internal` on every `/api` request (`resolver [fd12::10]`, Railway's
+   private-network DNS server), so whichever endpoint Railway assigns to a new or woken-up backend
+   container is always picked up. An image without that resolver config caches the startup-time
+   address instead, and `/api` then hangs until the frontend itself is redeployed — see
+   Troubleshooting below.
 
 If `.railway/railway.ts` itself changes (new variables, resource edits), review and apply per
 environment as in Phases 2 and 4 — never skip `plan`.
@@ -657,7 +656,8 @@ a sealed value; keep backend and DB passwords in sync when doing so.
 | Test environment has no events                                                 | Profile list must contain `testdata`; check logs for `TestDataSeeder`; confirm `LOETE_SEED` is not `clear`                                                                                                                                                                     |
 | Production returns no events                                                   | `TICKETMASTER_API_KEY` unset — the sync job logs `Ticketmaster API key is not configured. Skipping event fetch.` Set it per Phase 4.4 and redeploy backend                                                                                                                     |
 | One health-check failure right after a deploy                                  | Expected on first boot (nginx binds port 4000 a few seconds after start, Railway retries); self-heals in ~a minute — act only if the checks above keep failing, then `railway redeploy -s <service> --yes`                                                                     |
-| Every `/api/*` call hangs, nginx logs `upstream timed out … no live upstreams` | nginx caches the resolved address of `backend.railway.internal` for its process lifetime; a backend redeploy issues a new container address and the cached one is dead. Backend logs still look healthy — run `railway redeploy -s frontend --yes <env>` to force a re-resolve. `frontend/nginx.conf` now resolves per request instead; if `/api/*` returns `502` **after** that image shipped, revert the `resolver`/`set $backend_upstream` block and fall back to the redeploy above |
+| Every `/api/*` call stalls ~30 s then 502; nginx logs `recv() failed (111: Connection refused) while resolving, resolver: 127.0.0.11` | A `resolver 127.0.0.11 …` block ended up in `frontend/nginx.conf`. Railway containers have no Docker-style embedded DNS — their nameserver is `fd12::10` from the generated `/etc/resolv.conf`, so that resolver refuses every lookup. Replace it with the per-request config from `frontend/nginx.conf` (`resolver [fd12::10] valid=5s ipv6=on;` + a variable upstream), then rebuild/redeploy the frontend image |
+| Every `/api/*` call hangs after a backend redeploy, or once after the backend wakes from sleep | Railway reassigns `backend.railway.internal`'s private-network endpoint whenever the backend container (re)starts. A literal `proxy_pass` caches the startup-time address and every later call dies on it. Fixed by the per-request resolver in `frontend/nginx.conf`; if you're running an image that predates it, redeploy the frontend to pick up a fixed one |
 | A CI deploy fails with `Unauthorized` / "environment not found"            | Only possible in `api` mode, i.e. when a project token secret exists. Project tokens are bound to one environment: `RAILWAY_TOKEN_TEST` must target `test`, `_Promote production_ uses `RAILWAY_TOKEN_PRODUCTION`. The verify-only job never runs the CLI — see §0.6 |
 | An `api`-mode deploy fails on "Plan would destroy resources"               | `.railway/railway.ts` diverges from the live environment in a destructive way (resource removed/renamed). Review locally with `railway config plan --environment <env>` first; never force it through CI                                                       |
 | A service in `test` stays awake despite `sleepApplication`                  | Railway health-check pings and open connection pools count as activity. Measure before assuming savings (`railway status`, deployment list); fall back to `just railway-stop test` / `just railway-start test`                                                        |

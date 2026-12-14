@@ -227,8 +227,9 @@ seed-test-clear:
 # and the CLI does not accept a bare project id for some subcommands.
 railway-project := "6b16f903-4a41-4af2-af2d-929644fee8c3"
 
-# Region both environments are deployed in (see `railway deployment list --json`).
-railway-region := "iad"
+# Region of the `test` environment only — production is deployed in `iad` (verify with
+# `railway deployment list -s <service> -e production --json` before reusing these recipes there).
+railway-region := "us-west2"
 
 # Install the Railway SDK used by .railway/railway.ts (once per clone)
 [group('railway')]
@@ -248,18 +249,18 @@ railway-link:
 # Preview IaC changes; pass an environment name or id, else the linked one
 [group('railway')]
 railway-plan env="":
-    @if [[ -n "{{env}}" ]]; then railway config plan --environment "{{env}}"; else railway config plan; fi
+    @if [ -n "{{env}}" ]; then railway config plan --environment "{{env}}"; else railway config plan; fi
 
 # Apply IaC changes for an environment (review the plan first!)
 [group('railway')]
 railway-apply env="":
-    @if [[ -n "{{env}}" ]]; then railway config apply --environment "{{env}}"; else railway config apply; fi
+    @if [ -n "{{env}}" ]; then railway config apply --environment "{{env}}"; else railway config apply; fi
 
 # Deployment status per service, including whether it is stopped or sleeping.
 # Usage: just railway-status <environment> [service...] — e.g. `just railway-status test`
 [group('railway')]
 railway-status env *services:
-    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-status <environment> [service...]" >&2; exit 1; fi; \
+    @if [ -z "{{services}}" ]; then echo "usage: just railway-status <environment> [service...]" >&2; exit 1; fi; \
     for s in {{services}}; do \
         echo "--- $s ---"; \
         railway service status -p "{{railway-project}}" -s "$s" -e "{{env}}"; \
@@ -270,7 +271,7 @@ railway-status env *services:
 # Usage: just railway-stop <environment> [service...] — e.g. `just railway-stop test`
 [group('railway')]
 railway-stop env *services:
-    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-stop <environment> [service...]" >&2; exit 1; fi; \
+    @if [ -z "{{services}}" ]; then echo "usage: just railway-stop <environment> [service...]" >&2; exit 1; fi; \
     for s in {{services}}; do \
         echo "stopping $s"; \
         railway scale "{{railway-region}}"=0 -p "{{railway-project}}" -s "$s" -e "{{env}}"; \
@@ -280,7 +281,7 @@ railway-stop env *services:
 # Usage: just railway-start <environment> [service...] — e.g. `just railway-start test backend frontend`
 [group('railway')]
 railway-start env *services:
-    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-start <environment> [service...]" >&2; exit 1; fi; \
+    @if [ -z "{{services}}" ]; then echo "usage: just railway-start <environment> [service...]" >&2; exit 1; fi; \
     for s in {{services}}; do \
         echo "starting $s"; \
         railway scale "{{railway-region}}"=1 -p "{{railway-project}}" -s "$s" -e "{{env}}"; \
@@ -290,7 +291,7 @@ railway-start env *services:
 # Usage: just railway-deployments <environment> [service...] — e.g. `just railway-deployments production backend frontend`
 [group('railway')]
 railway-deployments env *services:
-    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-deployments <environment> [service...]" >&2; exit 1; fi; \
+    @if [ -z "{{services}}" ]; then echo "usage: just railway-deployments <environment> [service...]" >&2; exit 1; fi; \
     for s in {{services}}; do \
         echo "--- $s ---"; \
         railway deployment list -p "{{railway-project}}" -s "$s" -e "{{env}}" --limit 10; \
@@ -301,7 +302,7 @@ railway-deployments env *services:
 # Usage: just railway-promote <environment> [service...] — e.g. `just railway-promote production frontend backend`
 [group('railway')]
 railway-promote env *services:
-    @if [[ -z "{{services}}" ]]; then echo "usage: just railway-promote <environment> [service...]" >&2; exit 1; fi; \
+    @if [ -z "{{services}}" ]; then echo "usage: just railway-promote <environment> [service...]" >&2; exit 1; fi; \
     for s in {{services}}; do \
         echo "--- redeploying $s in {{env}} ---"; \
         railway service redeploy -p "{{railway-project}}" -s "$s" -e "{{env}}" --from-source --yes; \
