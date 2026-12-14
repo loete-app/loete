@@ -51,10 +51,15 @@ jobs:
   # ── Security: built images (runs in parallel with verify-test) ───────
   security-images:
     needs: build
-    # supply-chain uploads SBOM artifacts; contents: write is granted here per job so every other
-    # job keeps the read-only top-level grant (a reusable call can only be given what it passes)
+    # A job-level permissions block REPLACES the workflow-level grant for this call, so list
+    # everything _security-images.yml needs (SBOM upload, ghcr login, SARIF upload, signing and
+    # attestation) — not just one scope. Every other job keeps the read-only top-level grant.
     permissions:
       contents: write
+      packages: write
+      security-events: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/_security-images.yml
     with:
       backend_digest: ${{ needs.build.outputs.backend_digest }}
