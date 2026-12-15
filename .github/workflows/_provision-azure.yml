@@ -53,9 +53,12 @@ jobs:
 
       - name: Install OpenTofu
         run: |
-          TAG=$(curl -s https://api.github.com/repos/OpenTofu/OpenTofu/releases/latest | jq -r .tag_name)
-          curl -sL -o /tmp/tofu.zip "https://github.com/OpenTofu/OpenTofu/releases/download/${TAG}/tofu_${TAG#v}_linux_amd64.zip"
-          mkdir -p "$HOME/.local/bin"
+          TAG=$(curl -fsSL https://api.github.com/repos/OpenTofu/OpenTofu/releases/latest | jq -r .tag_name)
+          URL="https://github.com/OpenTofu/OpenTofu/releases/download/${TAG}/tofu_${TAG#v}_linux_amd64.zip"
+          for i in 1 2 3; do
+            curl -fsSL --retry 5 --retry-delay 3 -o /tmp/tofu.zip "$URL" && break
+            sleep $((i * 2))
+          done
           unzip -q /tmp/tofu.zip -d "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/tofu" version
