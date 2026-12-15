@@ -154,10 +154,12 @@ az login   # or Azure Cloud Shell — the same commands work there
 
 SUB=$(az account show --query id -o tsv)
 
-# 1. Create the identity (skip if gh-loete-oidc already exists in rg-loete-test)
-az identity create --name gh-loete-oidc -g rg-loete-test
+# 1. Create the identity in rg-loete-azureops — NOT in rg-loete-test/rg-loete-prod, because
+#    Terraform must be able to create those env resource groups itself (an identity living
+#    there would collide with its creation).
+az identity create --name gh-loete-oidc -g rg-loete-azureops
 
-MI_PID=$(az identity show -g rg-loete-test --name gh-loete-oidc --query principalId -o tsv)
+MI_PID=$(az identity show -g rg-loete-azureops --name gh-loete-oidc --query principalId -o tsv)
 
 # 2. Contributor on all three resource groups (Terraform state bucket + both env stacks)
 for g in rg-loete-azureops rg-loete-test rg-loete-prod; do
@@ -175,7 +177,7 @@ az role assignment create --role Owner \
 # 3. Let GitHub Actions' OIDC tokens in. Wildcard subjects ("...:*") are NOT accepted —
 #    use the exact claim, which for pushes and workflow_dispatch on main is:
 az identity federated-credential create \
-  --resource-group rg-loete-test --identity-name gh-loete-oidc \
+  -g rg-loete-azureops --identity-name gh-loete-oidc \
   --name github-main \
   --issuer https://token.actions.githubusercontent.com \
   --subject "repo:loete-app/loete:ref:refs/heads/main" \
