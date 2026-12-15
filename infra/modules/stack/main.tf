@@ -38,6 +38,8 @@ resource "azurerm_key_vault_secret" "database_password" {
   name         = "database-password"
   value        = random_password.database_password.result
   key_vault_id = azurerm_key_vault.main.id
+
+  depends_on = [azurerm_key_vault_access_policy.ci]
 }
 
 # HS512 requires at least 64 bytes; mirrors the generator in .railway/railway.ts.
@@ -45,6 +47,8 @@ resource "azurerm_key_vault_secret" "jwt_secret" {
   name         = "jwt-secret"
   value        = random_password.jwt_secret.result
   key_vault_id = azurerm_key_vault.main.id
+
+  depends_on = [azurerm_key_vault_access_policy.ci]
 }
 
 # Terraform needs to read its own secrets back (existence checks, later rotations). A data-plane
