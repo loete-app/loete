@@ -166,6 +166,12 @@ for g in rg-loete-azureops rg-loete-test rg-loete-prod; do
     --scope "/subscriptions/$SUB/resourceGroups/$g"
 done
 
+# Terraform auto-registers resource providers (Sql, KeyVault, Network, ...) — that needs
+# rights at subscription scope, not just the resource groups above.
+az role assignment create --role Owner \
+  --assignee-object-id $MI_PID --assignee-principal-type ServicePrincipal \
+  --scope "/subscriptions/$SUB"
+
 # 3. Let GitHub Actions' OIDC tokens in. Wildcard subjects ("...:*") are NOT accepted —
 #    use the exact claim, which for pushes and workflow_dispatch on main is:
 az identity federated-credential create \
