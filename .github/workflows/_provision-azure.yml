@@ -13,6 +13,10 @@ on:
         description: "Target environment: test or prod"
         required: true
         type: string
+    secrets:
+      TICKETMASTER_API_KEY:
+        description: "Optional Ticketmaster Discovery API key; empty when unset"
+        required: false
 
 jobs:
   provision:
