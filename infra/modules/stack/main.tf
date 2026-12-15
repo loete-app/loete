@@ -51,7 +51,7 @@ resource "azurerm_postgresql_flexible_server" "main" {
   name                   = local.postgres_server_name
   location               = var.location
   resource_group_name    = azurerm_resource_group.main.name
-  version                = "16"
+  version                = "15"
   administrator_login    = "loete"
   administrator_password = random_password.database_password.result
   sku_name               = "B_Standard_B1ms"
