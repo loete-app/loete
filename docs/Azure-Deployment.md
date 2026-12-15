@@ -430,5 +430,7 @@ just azure-apply prod`, with `infra/prod/secrets.local.tfvars` filled in first.
 | Flyway checksum/migration errors after provider change      | Never edit applied migrations; add a new one instead                                          |
 | `tofu plan` fails on an unknown attribute                   | Provider-version schema drift — delete just that line (README Phase 1 note)                   |
 | CI provision/deploy fails with AuthorizationFailed or AADSTS700213    | managed identity missing Contributor (roles propagate in ~30 s) or federated credential subject mismatch — rerun Phase 0.3 |
+| Provision fails: "does not have secrets get permission on key vault"  | CI identity needs the built-in role `Key Vault Secrets User` at RG scope — grant it once (Phase 0.3 block)               |
+| Provision fails: PG "Version should be in: []" or MissingSubscriptionRegistration for Microsoft.App/DBforPostgreSQL | Student sub sometimes lacks provider registration — run `az provider register --namespace <ns>` and wait for `Registered` |
 | CI health probe times out on first promotion                | Fresh revision needs a moment; the job retries ~7 min, then check `az containerapp logs show` |
 | Image pull unauthorized                                     | ghcr packages not public — fix Phase 0.5                                                     |
