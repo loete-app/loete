@@ -166,13 +166,17 @@ for g in rg-loete-azureops rg-loete-test rg-loete-prod; do
     --scope "/subscriptions/$SUB/resourceGroups/$g"
 done
 
-# 3. Let GitHub Actions' OIDC tokens in (repo-wide; covers branches, tags and manual runs)
+# 3. Let GitHub Actions' OIDC tokens in. Wildcard subjects ("...:*") are NOT accepted —
+#    use the exact claim, which for pushes and workflow_dispatch on main is:
 az identity federated-credential create \
   --resource-group rg-loete-test --identity-name gh-loete-oidc \
   --name github-main \
   --issuer https://token.actions.githubusercontent.com \
-  --subject "repo:loete-app/loete:*" \
+  --subject "repo:loete-app/loete:ref:refs/heads/main" \
   --audiences api://AzureADTokenExchange
+
+# Check what exists at any time (list needs the same flags as create):
+az identity federated-credential list -g rg-loete-test --identity-name gh-loete-oidc -o table
 ```
 
 The identity's client ID, tenant ID and subscription ID are plain identifiers — they're committed in
