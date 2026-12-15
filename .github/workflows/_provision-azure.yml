@@ -59,6 +59,7 @@ jobs:
             curl -fsSL --retry 5 --retry-delay 3 -o /tmp/tofu.zip "$URL" && break
             sleep $((i * 2))
           done
+          mkdir -p "$HOME/.local/bin"
           unzip -q /tmp/tofu.zip -d "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/tofu" version
