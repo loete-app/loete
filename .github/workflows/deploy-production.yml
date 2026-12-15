@@ -1,24 +1,20 @@
-name: Deploy production to Railway
+name: Deploy production to Azure
 
-# Production is never deployed automatically. A push to main builds the images and `test` picks
-# them up via Railway image auto-updates (see ci.yml); promoting that build to production is a
-# deliberate, manual action here — re-run this workflow and tick the confirmation checkbox.
-#
-# If repository secret `RAILWAY_TOKEN_PRODUCTION` (a project-scoped token for the production
-# environment) is set, this workflow applies IaC and proves the running image digest matches.
-# Without it — and Railway project tokens require account verification — CI runs in verify-only
-# mode: it checks production health publicly and prints the promotion commands to run instead.
+# Production is never deployed automatically. A push to main builds the images and CI promotes
+# that build to `test` (see ci.yml); promoting to production is a deliberate, manual action —
+# run this workflow and tick the confirmation checkbox. The tag promoted is the commit of the
+# dispatched run (main HEAD), which must already have been built by ci.yml.
 
 on:
   workflow_dispatch:
     inputs:
       confirm_production:
-        description: "Deploy the current :latest images to production"
+        description: "Deploy the current main build to production"
         type: boolean
         default: false
 
 concurrency:
-  group: railway-deploy-production
+  group: azure-deploy-production
   cancel-in-progress: false
 
 permissions:
@@ -32,18 +28,25 @@ jobs:
       - name: Fail when production was not confirmed
         if: ${{ ! inputs.confirm_production }}
         run: |
-          echo '::error::Production deployment was not confirmed. Re-run this workflow and tick "Deploy the current :latest images to production".'
+          echo '::error::Production deployment was not confirmed. Re-run this workflow and tick "Deploy the current main build to production".'
           exit 1
 
       - name: Confirmed
-        run: echo "Confirmed — promoting the current production environment from ghcr.io :latest." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Confirmed — promoting the current main build to the production stack." >> "$GITHUB_STEP_SUMMARY"
+
+  provision-prod:
+    name: Provision production infrastructure
+    needs: confirm
+    uses: ./.github/workflows/_provision-azure.yml
+    with:
+      environment: prod
+    secrets:
+      TICKETMASTER_API_KEY: ${{ secrets.TICKETMASTER_API_KEY }}
 
   deploy:
     name: Promote production
-    needs: confirm
-    uses: ./.github/workflows/_deploy-railway.yml
+    needs: [confirm, provision-prod]
+    uses: ./.github/workflows/_deploy-azure.yml
     with:
-      environment: production
-      frontend_url: https://frontend-production-9d14c3eb.up.railway.app
-    secrets:
-      railway_token: ${{ secrets.RAILWAY_TOKEN_PRODUCTION }}
+      environment: prod
+      image_tag: ${{ github.sha }}

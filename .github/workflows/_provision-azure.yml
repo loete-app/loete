@@ -1,0 +1,96 @@
+name: Provision Azure infrastructure (reusable)
+
+# Creates or updates the OpenTofu-managed resources for one environment. State lives in an
+# Azure Blob container so CI runs and local `just azure-*` runs share it. Auth is a user-assigned
+# managed identity trusted by this repository via a GitHub OIDC federated credential — there are
+# no client secrets anywhere (docs/Azure-Deployment.md Phase 0). The apply refuses to run when
+# the plan would destroy anything; review such changes locally first.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Target environment: test or prod"
+        required: true
+        type: string
+
+jobs:
+  provision:
+    name: Provision ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # the OIDC exchange needs a GitHub-issued token from this job
+
+    # State bucket names are non-secret; change here AND in the justfile azure-init recipe if
+    # these are taken globally (see docs/Azure-Deployment.md Phase 0).
+    #
+    # Deploy identity: these are identifiers, never credentials — Azure only accepts tokens
+    # for this repository because the managed identity's federated credential is pinned to
+    # repo:loete-app/loete:*. ARM_USE_OIDC is what the Terraform azurerm provider consumes;
+    # the login action below exports the same context for the az CLI steps.
+    env:
+      AZURE_STATE_RESOURCE_GROUP: rg-loete-azureops
+      AZURE_STATE_STORAGE_ACCOUNT: loeteazureops
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: 7c32a5a0-896b-46a8-8c1c-3ff2984bdb35
+      ARM_TENANT_ID: 3df5f070-dcc8-405e-8b86-e61259ba678e
+      ARM_SUBSCRIPTION_ID: af185b28-5343-4513-b949-1c1753551290
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Azure login (managed identity via OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
+
+      - name: Install OpenTofu
+        run: |
+          TAG=$(curl -s https://api.github.com/repos/OpenTofu/OpenTofu/releases/latest | jq -r .tag_name)
+          curl -sL -o /tmp/tofu.zip "https://github.com/OpenTofu/OpenTofu/releases/download/${TAG}/tofu_${TAG#v}_linux_amd64.zip"
+          unzip -q /tmp/tofu.zip -d "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/tofu" version
+
+      # Third-party keys come from repo secrets, never committed; empty when unset.
+      - name: Generate CI variables file
+        run: |
+          cat > /tmp/ci.auto.tfvars <<EOF
+          ticketmaster_api_key = "${{ secrets.TICKETMASTER_API_KEY }}"
+          embeddings_api_key   = ""
+          EOF
+
+      - name: tofu init (remote state)
+        working-directory: infra/${{ inputs.environment }}
+        run: |
+          tofu init \
+            -backend-config="resource_group_name=${AZURE_STATE_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${AZURE_STATE_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=tfstate-${{ inputs.environment }}" \
+            -backend-config="key=${{ inputs.environment }}.tfstate"
+
+      - name: Plan (fails on any destroy)
+        working-directory: infra/${{ inputs.environment }}
+        run: |
+          tofu plan -var-file=/tmp/ci.auto.tfvars -input=false > /tmp/plan.txt 2>&1 || exit 1
+          if grep -qE "Plan:.*[1-9][0-9]* to destroy" /tmp/plan.txt; then
+            echo "::error::The plan would destroy resources. Run 'just azure-plan ${{ inputs.environment }}' locally to review, or remove the offending change."
+            exit 1
+          fi
+          cat /tmp/plan.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply
+        working-directory: infra/${{ inputs.environment }}
+        run: tofu apply -var-file=/tmp/ci.auto.tfvars -input=false -auto-approve
+
+      - name: Summary (endpoints)
+        working-directory: infra/${{ inputs.environment }}
+        run: |
+          {
+            echo "## Provisioned endpoints"
+            echo "- backend_fqdn: $(tofu output -json | jq -r '.backend_fqdn.value // "unavailable"')"
+            echo "- frontend_fqdn: $(tofu output -json | jq -r '.frontend_fqdn.value // "unavailable"')"
+          } >> "$GITHUB_STEP_SUMMARY"

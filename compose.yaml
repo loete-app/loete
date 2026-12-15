@@ -36,6 +36,8 @@ services:
     profiles: ["deploy"]
     ports:
       - "4200:4000"
+    environment:
+      BACKEND_HOST: http://backend:8080
     depends_on:
       - backend
 

@@ -100,6 +100,9 @@ export default defineRailway((ctx) => {
     source: appImage("ghcr.io/loete-app/loete/frontend:latest"),
     env: {
       PORT: "4000",
+      // nginx /api proxy target — the image reads this at container start via envsubst
+      // (see frontend/nginx.conf.tmpl). Without it the proxy resolves to the image default.
+      BACKEND_HOST: "http://backend.railway.internal:8080",
     },
     healthcheck: "/healthz",
     deploy: { sleepApplication: true },

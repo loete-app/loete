@@ -1,5 +1,9 @@
 # Löte Deployment auf Railway — CLI Runbook
 
+> **⚠️ Deprecated — superseded by Azure.** The stack is being migrated to Azure; the live IaC is
+> [`.railway/railway.ts`](../.railway/railway.ts) only until cutover, after which this document and
+> all `just railway-*` recipes are retired (see Phase 5 in [docs/Azure-Deployment.md](Azure-Deployment.md)).
+
 Step-by-step instructions for standing the Löte stack (Spring Boot backend + Angular frontend +
 PostgreSQL) up on [Railway](https://railway.com/) **from an empty project**, using the CLI and
 Infrastructure as Code only. Deploy first into a **test** environment, verify it, then promote to

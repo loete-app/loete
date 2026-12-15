@@ -1,0 +1,100 @@
+name: Deploy to Azure (reusable)
+
+# Updates both container apps of one environment to the given image tag and then probes the
+# live stack publicly. Auth is a user-assigned managed identity trusted by this repository via
+# GitHub OIDC — no client secrets anywhere (docs/Azure-Deployment.md Phase 0). Production
+# callers must go through the confirmation gate in deploy-production.yml before reaching this
+# job.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Target environment: test or prod"
+        required: true
+        type: string
+      image_tag:
+        description: "Image tag to promote, e.g. a commit sha (ghcr.io/.../<svc>:<tag>)"
+        required: true
+        type: string
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # the OIDC exchange needs a GitHub-issued token from this job
+
+    # Deploy identity: identifiers, never credentials — Azure only accepts tokens for this
+    # repository because the managed identity's federated credential is pinned to
+    # repo:loete-app/loete:*. Change these three values together if you recreate the identity.
+    env:
+      ARM_CLIENT_ID: 7c32a5a0-896b-46a8-8c1c-3ff2984bdb35
+      ARM_TENANT_ID: 3df5f070-dcc8-405e-8b86-e61259ba678e
+      ARM_SUBSCRIPTION_ID: af185b28-5343-4513-b949-1c1753551290
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Azure login (managed identity via OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ env.ARM_CLIENT_ID }}
+          tenant-id: ${{ env.ARM_TENANT_ID }}
+          subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
+
+      - name: Update container app images
+        run: |
+          REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          for svc in backend frontend; do
+            az containerapp update \
+              --name "loete-${svc}-${{ inputs.environment }}" \
+              --resource-group "rg-loete-${{ inputs.environment }}" \
+              --image "ghcr.io/${REPO}/${svc}:${{ inputs.image_tag }}"
+          done
+
+      - name: Resolve frontend URL
+        id: url
+        run: |
+          FQDN=$(az containerapp show \
+            --name "loete-frontend-${{ inputs.environment }}" \
+            --resource-group "rg-loete-${{ inputs.environment }}" \
+            --query properties.configuration.ingress.fqdn -o tsv)
+          echo "url=https://${FQDN}" >> "$GITHUB_OUTPUT"
+
+      - name: Health checks (with retries)
+        run: |
+          FRONTEND_URL="${{ steps.url.outputs.url }}"
+          # A fresh revision needs a moment before nginx and Spring are ready; probe with patience.
+          check_url() {
+            local url="$1" i
+            for i in $(seq 1 90); do
+              if curl -sf -m 30 "$url" >/dev/null 2>&1; then
+                echo "OK: $url"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::health check failed after retries: $url"
+            exit 1
+          }
+
+          check_url "$FRONTEND_URL/healthz"
+          check_url "$FRONTEND_URL/api/actuator/health"
+
+          # Every browser request carries an Origin header, even same-origin ones proxied by
+          # nginx; a 403 here means CORS_ORIGINS no longer covers the deployed frontend.
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Origin: $FRONTEND_URL" "$FRONTEND_URL/api/categories")
+          if [ "$CODE" = "403" ]; then
+            echo "::error::CORS rejected the deployed origin (403) — set cors_origins in infra/${{ inputs.environment }}/main.tf and push"
+            exit 1
+          fi
+
+          # /api through the proxy must not 502; that means BACKEND_HOST is unset or wrong.
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' "$FRONTEND_URL/api/categories")
+          if [ "$CODE" = "502" ] || [ "$CODE" = "504" ]; then
+            echo "::error::proxy to backend failed ($CODE) — set backend_host in infra/${{ inputs.environment }}/main.tf and push"
+            exit 1
+          fi

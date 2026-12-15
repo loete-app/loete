@@ -39,3 +39,9 @@ node_modules/
 
 # Local-only workspace/API token for deploy tooling; paste value into this file, never commit
 .railway/ci-token.local
+
+# OpenTofu local state (contains generated secrets — never commit) and per-env secret files
+infra/**/terraform.tfstate*
+infra/**/.terraform/
+infra/**/.terraform.lock.hcl
+infra/**/*.local.tfvars

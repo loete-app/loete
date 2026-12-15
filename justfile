@@ -172,37 +172,50 @@ install-backend:
 [group('install')]
 install: install-frontend install-backend
 
-# ── Infra (OpenTofu) ─────────────────────────────────────────────────
+# ── Azure Infrastructure (OpenTofu) ───────────────────────────────────────
+# Initialize OpenTofu for one environment (test / prod). Local runs cannot use the CI managed
+# identity (OIDC tokens only exist on runners), so they need an SP client secret from a tenant
+# admin — see docs/Azure-Deployment.md Phase 0.3. Names are duplicated in _provision-azure.yml;
+# change both if they're taken globally.
 
-# Initialize Tofu backend & providers
-[group('infra')]
-infra-init:
-    cd infra && tofu init
+# Initialize OpenTofu for one environment (test / prod); requires `az login` and Phase 0 bootstrap
+[group('azure')]
+azure-init env="test":
+    cd infra/{{ env }} && tofu init \
+        -backend-config="resource_group_name=rg-loete-azureops" \
+        -backend-config="storage_account_name=loeteazureops" \
+        -backend-config="container_name=tfstate-{{ env }}" \
+        -backend-config="key={{ env }}.tfstate"
 
-# Check Tofu formatting
-[group('infra')]
-infra-fmt-check:
+# Plan changes for one environment. Requires secrets.local.tfvars (see docs/Azure-Deployment.md Phase 0).
+[group('azure')]
+azure-plan env="test":
+    cd infra/{{ env }} && tofu plan -var-file=secrets.local.tfvars
+
+# Apply changes for one environment (review the plan first!)
+[group('azure')]
+azure-apply env="test":
+    cd infra/{{ env }} && tofu apply -var-file=secrets.local.tfvars
+
+# Print state outputs (resource names, Key Vault name, …)
+[group('azure')]
+azure-output env="test":
+    cd infra/{{ env }} && tofu output
+
+# Destroy one environment completely (database included — destructive)
+[group('azure')]
+azure-destroy env="test":
+    cd infra/{{ env }} && tofu destroy -var-file=secrets.local.tfvars
+
+# Check formatting of all IaC files
+[group('azure')]
+azure-fmt-check:
     cd infra && tofu fmt -check -recursive
 
-# Format Tofu files
-[group('infra')]
-infra-fmt:
+# Format all IaC files in place
+[group('azure')]
+azure-fmt:
     cd infra && tofu fmt -recursive
-
-# Validate Tofu configuration
-[group('infra')]
-infra-validate:
-    cd infra && tofu validate
-
-# Plan infra changes against production.tfvars
-[group('infra')]
-infra-plan:
-    cd infra && tofu plan -var-file=production.tfvars
-
-# Apply infra changes (requires confirmation)
-[group('infra')]
-infra-apply:
-    cd infra && tofu apply -var-file=production.tfvars
 
 # ── Test Data ────────────────────────────────────────────────────────
 

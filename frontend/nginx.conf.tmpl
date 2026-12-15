@@ -1,0 +1,49 @@
+server {
+    listen 4000;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Reverse proxy: the app calls relative /api URLs (see src/environments/), so requests are
+    # same-origin and nginx forwards them to the backend. The target is baked in at container
+    # start by the official alpine entrypoint's envsubst pass (see frontend/Dockerfile): it
+    # replaces $BACKEND_HOST from the environment variable BACKEND_HOST, while nginx variables
+    # like $host stay untouched because they are not defined as environment variables. Keeping
+    # the proxy_pass a variable matters on Azure: Container Apps reassign an endpoint whenever
+    # a container restarts, and a literal proxy_pass would cache that address for the process
+    # lifetime until /api hangs.
+    location ^~ /api/ {
+        set $backend_upstream $BACKEND_HOST;
+        proxy_pass $backend_upstream;
+        proxy_ssl_server_name on;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+    }
+
+    # Health check endpoint (used by Container Apps probes and CI health checks)
+    location = /healthz {
+        add_header Content-Type text/plain;
+        add_header Cache-Control "no-cache";
+        access_log off;
+        return 200 "ok\n";
+    }
+
+    # SPA fallback — every unknown route returns index.html
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Angular fingerprints these — safe to cache aggressively
+    location ~* \.(?:js|mjs|css|woff2?|ttf|svg|png|jpe?g|gif|ico|webp)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # No cache on index.html so new deployments are picked up instantly
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+}

@@ -48,7 +48,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     uses: ./.github/workflows/_build.yml
 
-  # ── Security: built images (runs in parallel with verify-test) ───────
+  # ── Security: built images (runs in parallel with deploy-test) ───────
   security-images:
     needs: build
     # A job-level permissions block REPLACES the workflow-level grant for this call, so list
@@ -66,17 +66,25 @@ jobs:
       frontend_digest: ${{ needs.build.outputs.frontend_digest }}
     secrets: inherit
 
-  # ── Verify the `test` deployment (main only) ──────────────────────────
-  # Pushing to main builds and pushes `:latest`; Railway image auto-updates then redeploy `test`
-  # (service Settings → Source → Configure Auto Updates). This job holds no Railway credentials —
-  # it needs a project token only to apply IaC or prove the running digest, which auto-updates
-  # make unnecessary. Production is never deployed from here.
-  verify-test:
-    needs: build
+  # ── Provision the test infrastructure (main only) ───────────────────────
+  # Creates or updates the OpenTofu-managed Azure resources for `test` on every main push.
+  # Refuses to apply when the plan would destroy anything; see docs/Azure-Deployment.md.
+  provision-test:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: ./.github/workflows/_deploy-railway.yml
+    uses: ./.github/workflows/_provision-azure.yml
     with:
       environment: test
-      backend_digest: ${{ needs.build.outputs.backend_digest }}
-      frontend_digest: ${{ needs.build.outputs.frontend_digest }}
-      frontend_url: https://frontend-test-1a9591eb.up.railway.app
+    secrets:
+      TICKETMASTER_API_KEY: ${{ secrets.TICKETMASTER_API_KEY }}
+
+  # ── Deploy to the test environment (main only) ───────────────────────────
+  # Pushing to main builds and pushes `:latest` + `:<sha>`; this job promotes that exact build
+  # to the Azure `test` stack as the managed identity via OIDC (see runbook Phase 0.3).
+  # Production is never deployed from here — it goes through deploy-production.yml.
+  deploy-test:
+    needs: [build, provision-test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    uses: ./.github/workflows/_deploy-azure.yml
+    with:
+      environment: test
+      image_tag: ${{ github.sha }}
