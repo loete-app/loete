@@ -47,6 +47,18 @@ resource "azurerm_key_vault_secret" "jwt_secret" {
   key_vault_id = azurerm_key_vault.main.id
 }
 
+# Terraform needs to read its own secrets back (existence checks, later rotations). A data-plane
+# access policy is deterministic and immune to RBAC propagation delays on student subscriptions.
+resource "azurerm_key_vault_access_policy" "ci" {
+  count = var.ci_principal_id != null && var.ci_tenant_id != null ? 1 : 0
+
+  key_vault_id = azurerm_key_vault.main.id
+  tenant_id    = var.ci_tenant_id
+  object_id    = var.ci_principal_id
+
+  secret_permissions = ["Get", "List"]
+}
+
 resource "azurerm_postgresql_flexible_server" "main" {
   name                   = local.postgres_server_name
   location               = var.location

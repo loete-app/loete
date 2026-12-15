@@ -31,6 +31,18 @@ variable "backend_host" {
   description = "Public URL of the backend container app, used by the frontend nginx /api proxy. Fill in after the first apply."
 }
 
+variable "ci_principal_id" {
+  type        = string
+  default     = null
+  description = "Object ID of the CI managed identity (gh-loete-oidc). When set, Terraform grants it get/list on Key Vault secrets directly, so no RBAC data-plane role is needed."
+}
+
+variable "ci_tenant_id" {
+  type        = string
+  default     = null
+  description = "Tenant ID matching ci_principal_id (Key Vault access policies require both)."
+}
+
 variable "ticketmaster_api_key" {
   type        = string
   default     = ""
