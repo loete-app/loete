@@ -22,6 +22,13 @@ jobs:
   provision:
     name: Provision ${{ inputs.environment }}
     runs-on: ubuntu-latest
+
+    # One apply at a time per environment — concurrent runs would fight over the state lock.
+    # Queued rather than cancelled so an in-flight apply finishes cleanly before the next starts.
+    concurrency:
+      group: provision-${{ inputs.environment }}
+      cancel-in-progress: false
+
     permissions:
       contents: read
       id-token: write   # the OIDC exchange needs a GitHub-issued token from this job
