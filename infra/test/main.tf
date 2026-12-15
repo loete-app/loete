@@ -54,6 +54,11 @@ module "loete" {
   backend_host           = var.backend_host
   ticketmaster_api_key   = var.ticketmaster_api_key
   embeddings_api_key     = var.embeddings_api_key
+
+  # gh-loete-oidc in rg-loete-azureops (docs Phase 0.3). Note this tenant reports a principalId
+  # distinct from the clientId — role grants and access policies must use the principalId.
+  ci_principal_id = "6b2cb04b-dd72-4b7e-9e5a-7c313668c4b0"
+  ci_tenant_id    = "3df5f070-dcc8-405e-8b86-e61259ba678e"
 }
 
 output "frontend_app_name" {

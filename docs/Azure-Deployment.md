@@ -187,9 +187,13 @@ az identity federated-credential create \
 az identity federated-credential list -g rg-loete-test --identity-name gh-loete-oidc -o table
 ```
 
-The identity's client ID, tenant ID and subscription ID are plain identifiers — they're committed in
-`_provision-azure.yml` and `_deploy-azure.yml` (change all three together if you recreate it). Role
-assignments can take ~30 s to propagate; if CI 403s on a first run, wait a minute and re-run.
+The identity's principalId, tenantId and clientId are plain identifiers — they're committed in
+`_provision-azure.yml`, `_deploy-azure.yml` and both `infra/*/main.tf` (change all of them together
+if you recreate it). This student tenant reports a **principalId distinct from the clientId** — when
+granting roles or creating KV access policies, always query `--query principalId`. Role assignments
+can take ~30 s to propagate; if CI 403s on a first run, wait a minute and re-run. Terraform grants
+itself KV secrets Get/List via an access policy (`ci_principal_id` in the module call), so no
+data-plane RBAC role is required.
 
 ### 0.4 Optional repo secret: `TICKETMASTER_API_KEY`
 
