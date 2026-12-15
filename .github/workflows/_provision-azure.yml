@@ -80,7 +80,11 @@ jobs:
       - name: Plan (fails on any destroy)
         working-directory: infra/${{ inputs.environment }}
         run: |
-          tofu plan -var-file=/tmp/ci.auto.tfvars -input=false > /tmp/plan.txt 2>&1 || exit 1
+          tofu plan -var-file=/tmp/ci.auto.tfvars -input=false > /tmp/plan.txt 2>&1 || {
+            cat /tmp/plan.txt >> "$GITHUB_STEP_SUMMARY"
+            tail -n 60 /tmp/plan.txt
+            exit 1
+          }
           if grep -qE "Plan:.*[1-9][0-9]* to destroy" /tmp/plan.txt; then
             echo "::error::The plan would destroy resources. Run 'just azure-plan ${{ inputs.environment }}' locally to review, or remove the offending change."
             exit 1
