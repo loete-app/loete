@@ -30,7 +30,7 @@ jobs:
     # repository because the managed identity's federated credential is pinned to
     # repo:loete-app/loete:*. Change these three values together if you recreate the identity.
     env:
-      ARM_CLIENT_ID: 7c32a5a0-896b-46a8-8c1c-3ff2984bdb35
+      ARM_CLIENT_ID: 42285c61-cf95-4b7e-bf6f-62c8d6550bab
       ARM_TENANT_ID: 3df5f070-dcc8-405e-8b86-e61259ba678e
       ARM_SUBSCRIPTION_ID: af185b28-5343-4513-b949-1c1753551290
 
