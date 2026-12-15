@@ -55,6 +55,7 @@ jobs:
         run: |
           TAG=$(curl -s https://api.github.com/repos/OpenTofu/OpenTofu/releases/latest | jq -r .tag_name)
           curl -sL -o /tmp/tofu.zip "https://github.com/OpenTofu/OpenTofu/releases/download/${TAG}/tofu_${TAG#v}_linux_amd64.zip"
+          mkdir -p "$HOME/.local/bin"
           unzip -q /tmp/tofu.zip -d "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/tofu" version
