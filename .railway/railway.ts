@@ -32,8 +32,10 @@ export default defineRailway((ctx) => {
   // `test` follows main through Railway image auto-updates: CI holds no project token, so a push
   // to main only builds and pushes `:latest`, and Railway redeploys when the digest changes.
   // Production is excluded on purpose — promotion stays a manual action (docs §4.3, §6).
-  const appImage = (imageName: string) =>
-    isProduction ? image(imageName) : image(imageName, { autoUpdates: { type: "patch" } });
+const appImage = (imageName: string) =>
+  image(imageName, {
+    autoUpdates: { type: "patch" }
+  });
 
   // ── Database ────────────────────────────────────────────────────────────
   // Image + env vars mirror compose.yaml so local dev and Railway behave the same.
