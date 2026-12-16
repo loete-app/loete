@@ -13,6 +13,7 @@ server {
     # a container restarts, and a literal proxy_pass would cache that address for the process
     # lifetime until /api hangs.
     location ^~ /api/ {
+        resolver [fd12::10] valid=5s ipv6=on;
         set $backend_upstream $BACKEND_HOST;
         proxy_pass $backend_upstream;
         proxy_ssl_server_name on;
