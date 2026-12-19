@@ -8,18 +8,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import ch.loete.backend.config.JwtTokenProvider;
+import ch.loete.backend.domain.exception.ForbiddenException;
 import ch.loete.backend.domain.exception.ResourceNotFoundException;
 import ch.loete.backend.domain.model.User;
 import ch.loete.backend.domain.service.EventService;
 import ch.loete.backend.process.repository.UserRepository;
 import ch.loete.backend.testconfig.TestSecurityConfig;
-import ch.loete.backend.web.dto.request.CreateEventRequest;
 import ch.loete.backend.web.dto.request.EventFilterRequest;
+import ch.loete.backend.web.dto.request.EventRequest;
 import ch.loete.backend.web.dto.response.EventDetailResponse;
 import ch.loete.backend.web.dto.response.EventResponse;
 import ch.loete.backend.web.dto.response.PagedResponse;
@@ -103,6 +105,7 @@ class EventControllerTest {
             "https://tickets.url",
             start,
             end,
+            1L,
             "Konzert",
             "konzert",
             "Hallenstadion",
@@ -110,6 +113,7 @@ class EventControllerTest {
             "CH",
             47.41,
             8.55,
+            false,
             false);
 
     when(eventService.getEvent(eq("abc12345"), eq(null))).thenReturn(detail);
@@ -158,34 +162,10 @@ class EventControllerTest {
 
   @Test
   void createEvent_returns201WithLocationHeader() throws Exception {
-    User user =
-        User.builder()
-            .id("usr00001")
-            .email(TestSecurityConfig.TEST_USER_EMAIL)
-            .username("tester")
-            .build();
-    when(userRepository.findByEmail(TestSecurityConfig.TEST_USER_EMAIL))
-        .thenReturn(Optional.of(user));
+    stubCurrentUser();
 
-    EventDetailResponse created =
-        new EventDetailResponse(
-            "new12345",
-            "Sommerfest",
-            "Grillieren am See",
-            null,
-            "https://example.ch/sommerfest",
-            LocalDateTime.of(2099, 7, 1, 18, 0),
-            LocalDateTime.of(2099, 7, 1, 23, 0),
-            "Festival",
-            "festival",
-            "Landiwiese",
-            "Zürich",
-            "CH",
-            null,
-            null,
-            false);
-    when(eventService.createEvent(any(CreateEventRequest.class), eq("usr00001")))
-        .thenReturn(created);
+    EventDetailResponse created = userEvent();
+    when(eventService.createEvent(any(EventRequest.class), eq("usr00001"))).thenReturn(created);
     String body = createBody(START, END, TICKET_URL);
 
     mockMvc
@@ -243,5 +223,99 @@ class EventControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"startDate\": \"not-a-date\"}"))
         .andExpect(status().isBadRequest());
+  }
+
+  private void stubCurrentUser() {
+    User user =
+        User.builder()
+            .id("usr00001")
+            .email(TestSecurityConfig.TEST_USER_EMAIL)
+            .username("tester")
+            .build();
+    when(userRepository.findByEmail(TestSecurityConfig.TEST_USER_EMAIL))
+        .thenReturn(Optional.of(user));
+  }
+
+  private static EventDetailResponse userEvent() {
+    return new EventDetailResponse(
+        "new12345",
+        "Sommerfest",
+        "Grillieren am See",
+        null,
+        TICKET_URL,
+        LocalDateTime.of(2099, 7, 1, 18, 0),
+        LocalDateTime.of(2099, 7, 1, 23, 0),
+        4L,
+        "Festival",
+        "festival",
+        "Landiwiese",
+        "Zürich",
+        "CH",
+        null,
+        null,
+        false,
+        true);
+  }
+
+  @Test
+  void getEvent_returnsEditableFlag() throws Exception {
+    stubCurrentUser();
+    when(eventService.getEvent("new12345", "usr00001")).thenReturn(userEvent());
+
+    mockMvc
+        .perform(get("/events/new12345"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.editable").value(true))
+        .andExpect(jsonPath("$.categoryId").value(4));
+  }
+
+  @Test
+  void updateEvent_returns200WithUpdatedEvent() throws Exception {
+    stubCurrentUser();
+    when(eventService.updateEvent(eq("new12345"), any(EventRequest.class), eq("usr00001")))
+        .thenReturn(userEvent());
+    String body = createBody(START, END, TICKET_URL);
+
+    mockMvc
+        .perform(put("/events/new12345").contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value("new12345"))
+        .andExpect(jsonPath("$.name").value("Sommerfest"));
+  }
+
+  @Test
+  void updateEvent_returns403WhenNotCreator() throws Exception {
+    stubCurrentUser();
+    when(eventService.updateEvent(eq("new12345"), any(EventRequest.class), eq("usr00001")))
+        .thenThrow(new ForbiddenException("Only the creator can edit this event"));
+    String body = createBody(START, END, TICKET_URL);
+
+    mockMvc
+        .perform(put("/events/new12345").contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.status").value(403));
+  }
+
+  @Test
+  void updateEvent_returns404WhenEventNotFound() throws Exception {
+    stubCurrentUser();
+    when(eventService.updateEvent(eq("missing1"), any(EventRequest.class), eq("usr00001")))
+        .thenThrow(new ResourceNotFoundException("Event", "missing1"));
+    String body = createBody(START, END, TICKET_URL);
+
+    mockMvc
+        .perform(put("/events/missing1").contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isNotFound());
+  }
+
+  @Test
+  void updateEvent_returns400WhenEndDateBeforeStartDate() throws Exception {
+    String body = createBody(START, "2099-07-01T17:00:00", TICKET_URL);
+
+    mockMvc
+        .perform(put("/events/new12345").contentType(MediaType.APPLICATION_JSON).content(body))
+        .andExpect(status().isBadRequest());
+
+    verify(eventService, never()).updateEvent(any(), any(), any());
   }
 }

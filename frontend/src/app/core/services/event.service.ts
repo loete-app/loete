@@ -2,14 +2,15 @@
  * Service für den Zugriff auf Event-Daten.
  *
  * Stellt Methoden für die paginierte Event-Liste, die
- * Event-Detailansicht und das Erstellen eigener Events bereit.
+ * Event-Detailansicht sowie das Erstellen und Bearbeiten eigener
+ * Events bereit.
  */
 import { Injectable, inject } from "@angular/core";
 import { HttpClient, HttpParams } from "@angular/common/http";
 import { Observable } from "rxjs";
 import { environment } from "../../../environments/environment";
 import {
-  CreateEventRequest,
+  EventRequest,
   Event,
   EventDetail,
   EventFilter,
@@ -61,7 +62,18 @@ export class EventService {
    * @param request die Event-Daten
    * @returns Observable mit den Details des erstellten Events
    */
-  createEvent(request: CreateEventRequest): Observable<EventDetail> {
+  createEvent(request: EventRequest): Observable<EventDetail> {
     return this.http.post<EventDetail>(this.apiUrl, request);
+  }
+
+  /**
+   * Aktualisiert ein eigenes Event des eingeloggten Benutzers.
+   *
+   * @param id die Event-ID
+   * @param request die neuen Event-Daten
+   * @returns Observable mit den Details des aktualisierten Events
+   */
+  updateEvent(id: string, request: EventRequest): Observable<EventDetail> {
+    return this.http.put<EventDetail>(`${this.apiUrl}/${id}`, request);
   }
 }

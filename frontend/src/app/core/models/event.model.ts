@@ -36,6 +36,8 @@ export interface EventDetail {
   startDate: string;
   /** Enddatum und -uhrzeit als ISO-String. */
   endDate: string | null;
+  /** ID der Kategorie. */
+  categoryId: number | null;
   /** Name der Kategorie. */
   categoryName: string | null;
   /** URL-freundlicher Kategorie-Slug. */
@@ -52,6 +54,8 @@ export interface EventDetail {
   longitude: number | null;
   /** Ob das Event vom Benutzer favorisiert ist. */
   favorited: boolean;
+  /** Ob der Benutzer das Event erstellt hat und es bearbeiten darf. */
+  editable: boolean;
 }
 
 /** Generische paginierte API-Antwort. */
@@ -88,8 +92,8 @@ export interface EventFilter {
   search?: string | null;
 }
 
-/** Daten für das Erstellen eines eigenen Events. */
-export interface CreateEventRequest {
+/** Daten für das Erstellen oder Bearbeiten eines eigenen Events. */
+export interface EventRequest {
   /** Name des Events. */
   name: string;
   /** Optionale Beschreibung. */

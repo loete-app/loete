@@ -3,11 +3,12 @@
  *
  * Zeigt alle Informationen zu einem einzelnen Event an, inklusive
  * Bild, Datum, Veranstaltungsort, Beschreibung und Ticket-Link.
- * Ermöglicht das Favorisieren/Entfavorisieren des Events.
+ * Ermöglicht das Favorisieren/Entfavorisieren des Events und bietet
+ * dem Ersteller eines eigenen Events einen Link zum Bearbeiten.
  */
 import { Component, inject, OnInit, signal } from "@angular/core";
 import { DatePipe, Location } from "@angular/common";
-import { ActivatedRoute } from "@angular/router";
+import { ActivatedRoute, RouterLink } from "@angular/router";
 import { EventService } from "@/core/services/event.service";
 import { FavoriteService } from "@/core/services/favorite.service";
 import { SeoService } from "@/core/services/seo.service";
@@ -20,11 +21,12 @@ import {
   Heart,
   Ticket,
   AlertTriangle,
+  Pencil,
 } from "lucide-angular";
 
 @Component({
   selector: "app-event-detail",
-  imports: [DatePipe, LucideAngularModule],
+  imports: [DatePipe, LucideAngularModule, RouterLink],
   template: `
     <div class="page">
       <button class="back" type="button" (click)="goBack()">
@@ -56,26 +58,38 @@ import {
           <div class="content">
             <header>
               <h1>{{ ev.name }}</h1>
-              <button
-                type="button"
-                class="fav"
-                [class.active]="ev.favorited"
-                [disabled]="favLoading()"
-                (click)="toggleFavorite()"
-                [attr.aria-pressed]="ev.favorited"
-                [attr.aria-label]="
-                  ev.favorited
-                    ? 'Aus Favoriten entfernen'
-                    : 'Als Favorit speichern'
-                "
-              >
-                <i-lucide
-                  [img]="HeartIcon"
-                  [size]="18"
-                  [attr.fill]="ev.favorited ? 'currentColor' : 'none'"
-                />
-                {{ ev.favorited ? "Favorit" : "Merken" }}
-              </button>
+              <div class="header-actions">
+                @if (ev.editable) {
+                  <a
+                    class="fav edit"
+                    [routerLink]="['/events', ev.id, 'bearbeiten']"
+                    aria-label="Event bearbeiten"
+                  >
+                    <i-lucide [img]="EditIcon" [size]="18" />
+                    Bearbeiten
+                  </a>
+                }
+                <button
+                  type="button"
+                  class="fav"
+                  [class.active]="ev.favorited"
+                  [disabled]="favLoading()"
+                  (click)="toggleFavorite()"
+                  [attr.aria-pressed]="ev.favorited"
+                  [attr.aria-label]="
+                    ev.favorited
+                      ? 'Aus Favoriten entfernen'
+                      : 'Als Favorit speichern'
+                  "
+                >
+                  <i-lucide
+                    [img]="HeartIcon"
+                    [size]="18"
+                    [attr.fill]="ev.favorited ? 'currentColor' : 'none'"
+                  />
+                  {{ ev.favorited ? "Favorit" : "Merken" }}
+                </button>
+              </div>
             </header>
 
             <div class="meta">
@@ -226,6 +240,19 @@ import {
         background 0.15s;
       flex-shrink: 0;
     }
+    .header-actions {
+      display: flex;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+    @media (max-width: 600px) {
+      header {
+        flex-direction: column;
+      }
+    }
+    .edit {
+      text-decoration: none;
+    }
     .fav:hover {
       background: var(--accent);
     }
@@ -310,6 +337,8 @@ export class EventDetailPage implements OnInit {
   readonly MapPinIcon = MapPin;
   /** Zurück-Pfeil-Icon. */
   readonly BackIcon = ArrowLeft;
+  /** Stift-Icon für den Bearbeiten-Link. */
+  readonly EditIcon = Pencil;
   /** Herz-Icon für die Favoriten-Funktion. */
   readonly HeartIcon = Heart;
   /** Ticket-Icon für den Ticket-Link. */

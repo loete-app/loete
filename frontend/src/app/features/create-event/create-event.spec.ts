@@ -5,7 +5,7 @@ import { CreateEvent } from "./create-event";
 import { EventService } from "@/core/services/event.service";
 import { CategoryService } from "@/core/services/category.service";
 import { LocationService } from "@/core/services/location.service";
-import { Category } from "@/core/models/category.model";
+import { EventRequest } from "@/core/models/event.model";
 
 describe("CreateEvent", () => {
   let fixture: ComponentFixture<CreateEvent>;
@@ -13,45 +13,30 @@ describe("CreateEvent", () => {
   let element: HTMLElement;
   let router: Router;
 
-  const categories: Category[] = [
-    { id: 1, name: "Konzert", slug: "konzert" },
-    { id: 4, name: "Festival", slug: "festival" },
-  ];
+  const request: EventRequest = {
+    name: "Sommerfest",
+    description: null,
+    imageUrl: null,
+    ticketUrl: null,
+    startDate: "2099-07-01T18:00:00",
+    endDate: null,
+    categoryId: 4,
+    locationName: "Landiwiese",
+    city: "Zürich",
+  };
 
   const mockEventService = { createEvent: vi.fn() };
-  const mockCategoryService = { getCategories: vi.fn() };
-  const mockLocationService = { getCities: vi.fn() };
-
-  /** Liefert einen datetime-local-Wert relativ zu jetzt. */
-  const inDays = (days: number, hour = 18): string => {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    d.setHours(hour, 0, 0, 0);
-    const pad = (n: number) => n.toString().padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
-  };
-
-  /** Füllt alle Pflichtfelder mit gültigen Werten. */
-  const fillValid = () => {
-    component.name = "  Sommerfest  ";
-    component.categoryId = 4;
-    component.startDate = inDays(7);
-    component.locationName = "Landiwiese";
-    component.city = "Zürich";
-  };
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    mockCategoryService.getCategories.mockReturnValue(of(categories));
-    mockLocationService.getCities.mockReturnValue(of(["Bern", "Zürich"]));
 
     await TestBed.configureTestingModule({
       imports: [CreateEvent],
       providers: [
         provideRouter([]),
         { provide: EventService, useValue: mockEventService },
-        { provide: CategoryService, useValue: mockCategoryService },
-        { provide: LocationService, useValue: mockLocationService },
+        { provide: CategoryService, useValue: { getCategories: () => of([]) } },
+        { provide: LocationService, useValue: { getCities: () => of([]) } },
       ],
     }).compileComponents();
 
@@ -63,77 +48,22 @@ describe("CreateEvent", () => {
     element = fixture.nativeElement;
   });
 
-  it("should render the heading and load categories and cities", () => {
+  it("should render the heading and the event form", () => {
     expect(element.querySelector("h1")?.textContent).toContain(
       "Event erstellen",
     );
-    expect(component.categories()).toEqual(categories);
-    expect(component.cities()).toEqual(["Bern", "Zürich"]);
-    const options = element.querySelectorAll("#category option");
-    expect(options.length).toBe(3);
+    expect(element.querySelector("app-event-form")).toBeTruthy();
+    expect(element.querySelector(".submit")?.textContent).toContain(
+      "Event erstellen",
+    );
   });
 
-  it("should show field errors and not submit when required fields are empty", () => {
-    component.onSubmit();
-    fixture.detectChanges();
-
-    const errors = component.fieldErrors();
-    expect(errors.name).toBeTruthy();
-    expect(errors.categoryId).toBeTruthy();
-    expect(errors.startDate).toBeTruthy();
-    expect(errors.locationName).toBeTruthy();
-    expect(errors.city).toBeTruthy();
-    expect(element.querySelectorAll(".field-error").length).toBe(5);
-    expect(mockEventService.createEvent).not.toHaveBeenCalled();
-  });
-
-  it("should reject a start date in the past", () => {
-    fillValid();
-    component.startDate = inDays(-1);
-    component.onSubmit();
-
-    expect(component.fieldErrors().startDate).toContain("Zukunft");
-    expect(mockEventService.createEvent).not.toHaveBeenCalled();
-  });
-
-  it("should reject an end date before the start date", () => {
-    fillValid();
-    component.endDate = inDays(6);
-    component.onSubmit();
-
-    expect(component.fieldErrors().endDate).toContain("nach dem Beginn");
-    expect(mockEventService.createEvent).not.toHaveBeenCalled();
-  });
-
-  it("should reject non-http URLs", () => {
-    fillValid();
-    component.ticketUrl = "javascript:alert(1)";
-    component.imageUrl = "kein link";
-    component.onSubmit();
-
-    expect(component.fieldErrors().ticketUrl).toBeTruthy();
-    expect(component.fieldErrors().imageUrl).toBeTruthy();
-    expect(mockEventService.createEvent).not.toHaveBeenCalled();
-  });
-
-  it("should submit a trimmed request and navigate to the new event", () => {
+  it("should create the event and navigate to it", () => {
     mockEventService.createEvent.mockReturnValue(of({ id: "new123" }));
-    fillValid();
-    component.ticketUrl = " https://example.ch/tickets ";
 
-    component.onSubmit();
+    component.create(request);
 
-    expect(mockEventService.createEvent).toHaveBeenCalledWith({
-      name: "Sommerfest",
-      description: null,
-      imageUrl: null,
-      ticketUrl: "https://example.ch/tickets",
-      startDate: `${inDays(7)}:00`,
-      endDate: null,
-      categoryId: 4,
-      locationName: "Landiwiese",
-      city: "Zürich",
-    });
+    expect(mockEventService.createEvent).toHaveBeenCalledWith(request);
     expect(router.navigate).toHaveBeenCalledWith(["/events", "new123"]);
     expect(component.loading()).toBe(false);
   });
@@ -142,9 +72,8 @@ describe("CreateEvent", () => {
     mockEventService.createEvent.mockReturnValue(
       throwError(() => ({ status: 500 })),
     );
-    fillValid();
 
-    component.onSubmit();
+    component.create(request);
     fixture.detectChanges();
 
     expect(component.error()).toContain("nicht erstellt");

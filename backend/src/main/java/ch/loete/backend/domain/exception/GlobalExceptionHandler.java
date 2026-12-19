@@ -49,6 +49,18 @@ public class GlobalExceptionHandler {
   }
 
   /**
+   * Behandelt ForbiddenException und gibt HTTP 403 zurück.
+   *
+   * @param ex die geworfene Exception
+   * @return die Fehlerantwort mit Status 403
+   */
+  @ExceptionHandler(ForbiddenException.class)
+  public ResponseEntity<ErrorResponse> handleForbidden(ForbiddenException ex) {
+    return ResponseEntity.status(HttpStatus.FORBIDDEN)
+        .body(new ErrorResponse(403, ex.getMessage(), Instant.now()));
+  }
+
+  /**
    * Behandelt AuthenticationException und gibt HTTP 401 zurück.
    *
    * @param ex die geworfene Exception

@@ -1,5 +1,6 @@
 package ch.loete.backend.domain.service;
 
+import ch.loete.backend.domain.exception.ForbiddenException;
 import ch.loete.backend.domain.exception.ResourceNotFoundException;
 import ch.loete.backend.domain.model.Category;
 import ch.loete.backend.domain.model.Event;
@@ -10,8 +11,8 @@ import ch.loete.backend.process.repository.EventRepository;
 import ch.loete.backend.process.repository.FavoriteRepository;
 import ch.loete.backend.process.repository.LocationRepository;
 import ch.loete.backend.process.repository.UserRepository;
-import ch.loete.backend.web.dto.request.CreateEventRequest;
 import ch.loete.backend.web.dto.request.EventFilterRequest;
+import ch.loete.backend.web.dto.request.EventRequest;
 import ch.loete.backend.web.dto.response.EventDetailResponse;
 import ch.loete.backend.web.dto.response.EventResponse;
 import ch.loete.backend.web.dto.response.PagedResponse;
@@ -31,7 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Stellt paginierte Event-Listen mit Filterung (Kategorie, Stadt, Datum, Textsuche) sowie die
  * Detailansicht einzelner Events bereit. Prüft bei authentifizierten Benutzern den Favoriten-Status
- * und ermöglicht angemeldeten Benutzern das Erstellen eigener Events.
+ * und ermöglicht angemeldeten Benutzern das Erstellen und Bearbeiten eigener Events.
  */
 @Service
 @RequiredArgsConstructor
@@ -95,7 +96,7 @@ public class EventService {
    *
    * @param id die Event-ID
    * @param userId die Benutzer-ID (oder {@code null} für anonyme Nutzer)
-   * @return die Detailantwort mit Favoritenstatus
+   * @return die Detailantwort mit Favoritenstatus und Bearbeitungsrecht
    * @throws ResourceNotFoundException wenn das Event nicht existiert
    */
   @Transactional(readOnly = true)
@@ -105,7 +106,7 @@ public class EventService {
 
     boolean favorited = userId != null && favoriteRepository.existsByUser_IdAndEvent_Id(userId, id);
 
-    return toEventDetailResponse(event, favorited);
+    return toEventDetailResponse(event, favorited, isOwner(event, userId));
   }
 
   /**
@@ -120,11 +121,58 @@ public class EventService {
    * @throws ResourceNotFoundException wenn Benutzer oder Kategorie nicht existieren
    */
   @Transactional
-  public EventDetailResponse createEvent(CreateEventRequest request, String userId) {
+  public EventDetailResponse createEvent(EventRequest request, String userId) {
     User user =
         userRepository
             .findById(userId)
             .orElseThrow(() -> new ResourceNotFoundException("User", userId));
+    Event event = Event.builder().createdBy(user).source(SOURCE_USER).build();
+    applyRequest(event, request);
+
+    return toEventDetailResponse(eventRepository.save(event), false, true);
+  }
+
+  /**
+   * Aktualisiert ein vom Benutzer erstelltes Event.
+   *
+   * <p>Nur der Ersteller darf ein Event bearbeiten; importierte Events (z.B. von Ticketmaster) sind
+   * nicht bearbeitbar. Das Embedding wird zurückgesetzt, damit der Embedding-Job es mit den neuen
+   * Daten neu erzeugt.
+   *
+   * @param id die Event-ID
+   * @param request die neuen Event-Daten
+   * @param userId die ID des bearbeitenden Benutzers
+   * @return die Detailansicht des aktualisierten Events
+   * @throws ResourceNotFoundException wenn Event oder Kategorie nicht existieren
+   * @throws ForbiddenException wenn der Benutzer nicht der Ersteller des Events ist
+   */
+  @Transactional
+  public EventDetailResponse updateEvent(String id, EventRequest request, String userId) {
+    Event event =
+        eventRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Event", id));
+    if (!isOwner(event, userId)) {
+      throw new ForbiddenException("Only the creator can edit this event");
+    }
+
+    applyRequest(event, request);
+    event.setEmbeddingInput(null);
+    event.setEmbeddedAt(null);
+
+    boolean favorited = favoriteRepository.existsByUser_IdAndEvent_Id(userId, id);
+    return toEventDetailResponse(eventRepository.save(event), favorited, true);
+  }
+
+  /**
+   * Übernimmt die Daten aus dem Request in die Event-Entität.
+   *
+   * <p>Die Kategorie wird aufgelöst und der Veranstaltungsort anhand von Name und Stadt
+   * wiederverwendet oder neu angelegt.
+   *
+   * @param event die zu befüllende Event-Entität
+   * @param request die Event-Daten
+   * @throws ResourceNotFoundException wenn die Kategorie nicht existiert
+   */
+  private void applyRequest(Event event, EventRequest request) {
     Long categoryId = request.categoryId();
     Category category =
         categoryRepository
@@ -141,21 +189,27 @@ public class EventService {
                     locationRepository.save(
                         Location.builder().name(locationName).city(city).build()));
 
-    Event event =
-        Event.builder()
-            .name(request.name().trim())
-            .description(blankToNull(request.description()))
-            .imageUrl(blankToNull(request.imageUrl()))
-            .ticketUrl(blankToNull(request.ticketUrl()))
-            .startDate(request.startDate())
-            .endDate(request.endDate())
-            .category(category)
-            .location(location)
-            .createdBy(user)
-            .source(SOURCE_USER)
-            .build();
+    event.setName(request.name().trim());
+    event.setDescription(blankToNull(request.description()));
+    event.setImageUrl(blankToNull(request.imageUrl()));
+    event.setTicketUrl(blankToNull(request.ticketUrl()));
+    event.setStartDate(request.startDate());
+    event.setEndDate(request.endDate());
+    event.setCategory(category);
+    event.setLocation(location);
+  }
 
-    return toEventDetailResponse(eventRepository.save(event), false);
+  /**
+   * Prüft, ob der Benutzer das Event erstellt hat.
+   *
+   * @param event das Event
+   * @param userId die Benutzer-ID (oder {@code null} für anonyme Nutzer)
+   * @return {@code true}, wenn der Benutzer der Ersteller ist
+   */
+  private static boolean isOwner(Event event, String userId) {
+    return userId != null
+        && event.getCreatedBy() != null
+        && userId.equals(event.getCreatedBy().getId());
   }
 
   /**
@@ -193,9 +247,11 @@ public class EventService {
    *
    * @param event die Event-Entität
    * @param favorited ob das Event vom Benutzer favorisiert ist
+   * @param editable ob der aktuelle Benutzer das Event bearbeiten darf
    * @return das Detail-Response-DTO
    */
-  private EventDetailResponse toEventDetailResponse(Event event, boolean favorited) {
+  private EventDetailResponse toEventDetailResponse(
+      Event event, boolean favorited, boolean editable) {
     return new EventDetailResponse(
         event.getId(),
         event.getName(),
@@ -204,6 +260,7 @@ public class EventService {
         event.getTicketUrl(),
         event.getStartDate(),
         event.getEndDate(),
+        event.getCategory() != null ? event.getCategory().getId() : null,
         event.getCategory() != null ? event.getCategory().getName() : null,
         event.getCategory() != null ? event.getCategory().getSlug() : null,
         event.getLocation() != null ? event.getLocation().getName() : null,
@@ -211,6 +268,7 @@ public class EventService {
         event.getLocation() != null ? event.getLocation().getCountry() : null,
         event.getLocation() != null ? event.getLocation().getLatitude() : null,
         event.getLocation() != null ? event.getLocation().getLongitude() : null,
-        favorited);
+        favorited,
+        editable);
   }
 }
